@@ -1,0 +1,262 @@
+about-summary = Перегляд, встановлення й оновлення програм і системних пакунків
+translator-credits = sachesi
+
+tab-explore = Огляд
+tab-installed = Встановлені
+tab-updates = Оновлення
+tab-updates-count = Оновлення ({ $count })
+tab-updates-overflow = Оновлення (99+)
+
+menu-software-sources = Джерела програм
+menu-preferences = Налаштування
+
+shortcut-section-navigation = Навігація
+shortcut-section-general = Загальні
+shortcut-search = Пошук
+shortcut-refresh = Перевірити оновлення
+shortcut-explore = Огляд
+shortcut-installed = Встановлені
+shortcut-updates = Оновлення
+shortcut-preferences = Налаштування
+
+action-add = Додати
+action-add-remote = Додати сховище…
+action-add-source = Додати джерело
+action-cancel = Скасувати
+action-check-updates = Перевірити оновлення
+action-clear-search = Очистити пошук
+action-close = Закрити
+action-download-prepare = Завантажити й підготувати
+action-install = Встановити
+action-next-screenshot = Наступний знімок
+action-open = Відкрити
+action-previous-screenshot = Попередній знімок
+action-remove = Вилучити
+action-remove-remote = Вилучити сховище
+action-remove-unused = Вилучити невикористані
+action-restart = Перезавантажити
+action-restart-update = Перезавантажити й оновити
+action-search = Пошук
+action-uninstall = Видалити
+action-update = Оновити
+action-update-all = Оновити все
+action-update-system = Оновити систему
+
+loading-catalog = Завантаження каталогу програм…
+search-placeholder = Пошук програм і пакунків
+search-applications = Програми
+search-system-packages = Системні пакунки
+search-system-packages-desc = Консольні утиліти й бібліотеки зі сховищ дистрибутива
+search-system-loading = Пошук системних пакунків…
+
+filter-all = Усі
+filter-all-sources = Усі джерела
+filter-installed = Встановлені
+source-flatpak = Flatpak
+source-native = Система
+scope-user = Користувач
+scope-system = Система
+
+badge-installed = Встановлено
+badge-security = Безпека
+badge-unused = Невикористане
+badge-verified = Перевірено
+
+banner-offline = Немає з’єднання. Під’єднайтеся до інтернету, щоб перевіряти оновлення або встановлювати програми
+banner-offline-ready = { $count ->
+    [one] 1 системне оновлення готове до встановлення під час перезавантаження
+    [few] { $count } системні оновлення готові до встановлення під час перезавантаження
+   *[other] { $count } системних оновлень готові до встановлення під час перезавантаження
+}
+banner-offline-completed = Системні оновлення успішно встановлено
+banner-offline-failed = Помилка системних оновлень: { $detail }
+banner-native-unavailable = Керування системними пакунками недоступне на цій системі; показано лише програми Flatpak
+
+explore-featured = Рекомендовані
+explore-categories = Категорії
+explore-more = Інші програми
+
+cat-audio-video = Аудіо та відео
+cat-create = Творчість
+cat-develop = Розробка
+cat-games = Ігри
+cat-graphics = Графіка
+cat-network = Мережа
+cat-office = Офіс
+cat-science = Наука
+cat-system = Система
+cat-utilities = Утиліти
+category-app-count = { $count ->
+    [one] 1 програма
+    [few] { $count } програми
+   *[other] { $count } програм
+}
+
+empty-catalog-title = Програм не знайдено
+empty-catalog-body = Увімкніть сховище Flatpak або репозиторій дистрибутива для перегляду програм.
+empty-category-title = У категорії немає програм
+empty-category-body = Спробуйте змінити джерело або перевірити налаштування сховищ.
+empty-search-title = Нічого не знайдено
+empty-search-body = Спробуйте інший запит або перевірте увімкнені джерела.
+empty-installed-title = Немає встановлених програм
+empty-installed-body = Встановлені програми з’являться тут.
+
+installed-active-jobs = Активні операції
+installed-applications = Встановлені програми
+installed-runtimes = Середовища й доповнення
+runtimes-summary = { $count ->
+    [one] 1 спільне середовище або доповнення
+    [few] { $count } спільні середовища й доповнення
+   *[other] { $count } спільних середовищ і доповнень
+}
+runtimes-unused-title = { $count ->
+    [one] 1 невикористане середовище
+    [few] { $count } невикористані середовища
+   *[other] { $count } невикористаних середовищ
+}
+runtimes-unused-size = Звільнити { $size } на диску
+runtime-kind-addon = Доповнення
+runtime-kind-runtime = Середовище
+
+updates-available-heading = Доступні оновлення
+updates-applications = Оновлення програм
+updates-system-group = Системні оновлення
+updates-summary-count = { $count ->
+    [one] Готове 1 оновлення
+    [few] Готові { $count } оновлення
+   *[other] Готово { $count } оновлень
+}
+updates-summary-size = { $count ->
+    [one] Готове 1 оновлення · { $size }
+    [few] Готові { $count } оновлення · { $size }
+   *[other] Готово { $count } оновлень · { $size }
+}
+updates-system-summary = { $count ->
+    [one] 1 системний пакунок
+    [few] { $count } системні пакунки
+   *[other] { $count } системних пакунків
+}
+updates-system-summary-size = { $count ->
+    [one] 1 системний пакунок · { $size }
+    [few] { $count } системні пакунки · { $size }
+   *[other] { $count } системних пакунків · { $size }
+}
+updates-disabled-offline = Під’єднайтеся до інтернету для завантаження оновлень
+updates-checking = Перевірка оновлень…
+updates-in-progress = Оновлення програм…
+updates-offline-explain = Завантажує пакунки та безпечно встановлює їх під час перезавантаження
+updates-live-explain = Встановлює системні пакунки одразу без перезавантаження
+updates-up-to-date-title = Програми актуальні
+updates-up-to-date-checked = Остання перевірка: { $when }. Усі програми та системні пакунки оновлені.
+updates-never-checked = Перевірте наявність оновлень.
+
+details-title-fallback = Програма
+details-missing-title = Програму не знайдено
+details-missing-body = Цієї програми немає в увімкнених джерелах програм.
+details-no-source = Немає увімкненого джерела для встановлення
+details-eol-notice = Підтримку завершено: { $reason }
+details-description = Опис
+details-permissions = Дозволи
+details-information = Подробиці
+details-whats-new = Що нового
+details-open-screenshot = Переглянути знімок екрана
+install-disabled-offline = Під’єднайтеся до інтернету для встановлення програм
+
+permissions-unsandboxed-title = Без пісочниці
+permissions-unsandboxed-body = Встановлюється як системний пакунок із повним доступом до файлів і пристроїв
+permissions-sandboxed-title = У пісочниці
+permissions-sandboxed-body = Працює в ізольованій пісочниці Flatpak без додаткових дозволів
+
+detail-version = Версія
+detail-download-size = Розмір завантаження
+detail-installed-size = Встановлений розмір
+detail-source = Джерело
+detail-license = Ліцензія
+detail-age-rating = Вікове обмеження
+
+link-website = Вебсайт
+link-bugtracker = Трекер помилок
+link-donate = Підтримати
+link-source-code = Вихідний код
+
+local-kind-flatpakref = Посилання на програму Flatpak
+local-kind-flatpakrepo = Конфігурація сховища Flatpak
+local-kind-flatpak-bundle = Офлайн-пакунок Flatpak
+local-kind-rpm = Системний пакунок RPM
+local-kind-deb = Системний пакунок Debian
+local-unsigned-warning = Цей пакунок не підписаний довіреним джерелом. Встановлюйте його лише якщо довіряєте походженню.
+local-file-path = Файл
+local-remote-url = URL сховища
+local-native-unavailable = Встановлення системних пакунків недоступне на цій системі
+
+dialog-software-sources = Джерела програм
+dialog-add-remote = Додати сховище Flatpak
+dialog-preferences = Налаштування
+
+sources-flatpak-section = Сховища Flatpak
+sources-native-section = Системні репозиторії
+sources-no-flatpak-remotes = Сховища Flatpak не налаштовано
+sources-no-flatpak-remotes-body = Додайте сховище, щоб переглядати програми Flatpak
+sources-native-unavailable-title = Системні репозиторії недоступні
+sources-no-native-repos = Системні репозиторії не знайдено
+
+remote-name-label = Назва
+remote-url-label = URL сховища
+remote-url-hint = Введіть назву сховища та адресу https://
+
+pref-page-general = Загальні
+pref-page-updates = Оновлення
+pref-section-sources = Джерела й пошук
+pref-section-updates = Поведінка оновлень
+pref-preferred-source = Бажане джерело
+pref-preferred-source-desc = Джерело за замовчуванням, коли програма є у Flatpak і системних репозиторіях
+pref-flatpak-scope = Область Flatpak за замовчуванням
+pref-flatpak-scope-desc = Встановлювати нові програми Flatpak для поточного користувача або всієї системи
+pref-show-system-packages = Системні пакунки в пошуку
+pref-show-system-packages-desc = Показувати консольні пакунки в додатковому розділі результатів пошуку
+pref-auto-check = Перевіряти автоматично
+pref-auto-check-desc = Виконувати періодичну перевірку оновлень через таймер systemd
+pref-check-interval = Інтервал перевірки
+pref-check-interval-desc = Як часто фоновий процес шукає нові оновлення
+pref-check-interval-disabled = Увімкніть автоматичну перевірку, щоб змінити інтервал
+pref-skip-metered = Пропускати лімітовані мережі
+pref-skip-metered-desc = Не виконувати фонову перевірку в мобільних або лімітованих мережах
+pref-native-offline = Офлайн-оновлення системи
+pref-native-offline-desc = Завантажувати системні оновлення й безпечно встановлювати їх під час перезавантаження
+interval-6h = Кожні 6 годин
+interval-daily = Щодня
+interval-weekly = Щотижня
+
+job-queued = У черзі
+job-authorizing = Очікування підтвердження…
+job-canceling = Скасування…
+job-working = Виконання…
+job-cannot-cancel = На цьому етапі скасування неможливе
+
+alert-uninstall-title = Видалити { $name }?
+alert-uninstall-body = Ви зможете встановити цю програму повторно будь-коли.
+alert-uninstall-dependents = Видалення цього пакунка також видалить залежні пакунки: { $packages }.
+uninstall-delete-data = Видалити дані та налаштування програми
+alert-remove-remote-title = Вилучити { $name }?
+alert-remove-remote-body = Програми з цього сховища перестануть отримувати оновлення.
+alert-restart-title = Перезавантажити й встановити оновлення?
+alert-restart-body = { $count ->
+    [one] Комп’ютер перезавантажиться для встановлення 1 підготовленого системного оновлення.
+    [few] Комп’ютер перезавантажиться для встановлення { $count } підготовлених системних оновлень.
+   *[other] Комп’ютер перезавантажиться для встановлення { $count } підготовлених системних оновлень.
+}
+
+toast-operation-canceled = Операцію скасовано
+toast-auth-canceled = Авторизацію скасовано
+toast-sources-updated = Джерела програм оновлено
+toast-restarting-for-updates = Перезавантаження для встановлення оновлень…
+toast-app-not-found = Програму { $id } не знайдено
+
+size-bytes = { $count ->
+    [one] 1 байт
+    [few] { $count } байти
+   *[other] { $count } байтів
+}
+size-kb = { $value } КБ
+size-mb = { $value } МБ
+size-gb = { $value } ГБ

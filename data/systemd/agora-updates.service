@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for software updates (Agora)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/agora --check-updates

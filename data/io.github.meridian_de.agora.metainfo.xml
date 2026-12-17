@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.meridian_de.agora</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Agora</name>
+  <name xml:lang="uk">Agora</name>
+  <name xml:lang="ru">Agora</name>
+  <summary>Browse, install, and update software</summary>
+  <summary xml:lang="uk">Перегляд, встановлення й оновлення програм</summary>
+  <summary xml:lang="ru">Поиск, установка и обновление программ</summary>
+  <description>
+    <p>Agora is the software manager for the Meridian desktop. It brings Flatpak applications and native distribution packages together in a single catalog powered by AppStream, PackageKit, and libflatpak.</p>
+    <p xml:lang="uk">Agora — менеджер програм для робочого столу Meridian. Він об’єднує програми Flatpak і системні пакунки дистрибутива в єдиному каталозі на основі AppStream, PackageKit і libflatpak.</p>
+    <p xml:lang="ru">Agora — менеджер программ для рабочего стола Meridian. Он объединяет приложения Flatpak и системные пакеты дистрибутива в едином каталоге на базе AppStream, PackageKit и libflatpak.</p>
+    <ul>
+      <li>Browse curated highlights, categories, installed apps, and available updates</li>
+      <li xml:lang="uk">Перегляд добірок, категорій, встановлених програм і доступних оновлень</li>
+      <li xml:lang="ru">Просмотр подборок, категорий, установленных приложений и доступных обновлений</li>
+      <li>Switch between Flatpak and native package sources per application</li>
+      <li xml:lang="uk">Перемикання між джерелами Flatpak і системних пакунків для кожної програми</li>
+      <li xml:lang="ru">Переключение между источниками Flatpak и системными пакетами для каждого приложения</li>
+      <li>Inspect sandbox permissions, screenshots, and release notes before installing</li>
+      <li xml:lang="uk">Перегляд дозволів пісочниці, знімків екрана й нотаток випусків перед встановленням</li>
+      <li xml:lang="ru">Просмотр разрешений песочницы, снимков экрана и заметок о выпусках перед установкой</li>
+      <li>Apply Flatpak updates live and native system updates offline on restart</li>
+      <li xml:lang="uk">Встановлення оновлень Flatpak наживо й системних оновлень під час перезавантаження</li>
+      <li xml:lang="ru">Установка обновлений Flatpak без перезагрузки и системных обновлений при перезагрузке</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.meridian_de.agora.desktop</launchable>
+  <url type="homepage">https://github.com/meridian-de/agora</url>
+  <url type="bugtracker">https://github.com/meridian-de/agora/issues</url>
+  <url type="vcs-browser">https://github.com/meridian-de/agora</url>
+  <developer id="io.github.meridian_de">
+    <name>sachesi</name>
+    <name xml:lang="uk">sachesi</name>
+    <name xml:lang="ru">sachesi</name>
+  </developer>
+  <branding>
+    <color type="primary" scheme_preference="light">#bfe5e6</color>
+    <color type="primary" scheme_preference="dark">#0f6d6f</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>agora</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-17">
+      <description>
+        <p>Initial release of Agora for the Meridian desktop with Flatpak and PackageKit support, AppStream catalog browsing, permissions inspection, offline system updates, and background update checks.</p>
+        <p xml:lang="uk">Перший випуск Agora для робочого столу Meridian із підтримкою Flatpak і PackageKit, каталогом AppStream, переглядом дозволів, офлайн-оновленнями системи та фоновою перевіркою оновлень.</p>
+        <p xml:lang="ru">Первый выпуск Agora для рабочего стола Meridian с поддержкой Flatpak и PackageKit, каталогом AppStream, просмотром разрешений, офлайн-обновлениями системы и фоновой проверкой обновлений.</p>
+      </description>
+    </release>
+  </releases>
+</component>

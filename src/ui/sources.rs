@@ -1,0 +1,185 @@
+use meridian_style::DIM;
+use meridian_toolkit::prelude::*;
+
+use crate::{
+    app::{Agora, Message},
+    model::{FlatpakScope, NativeAvailability, RepoKind, RepoSource},
+    tr,
+};
+
+pub fn dialog_view(app: &Agora) -> View<Message> {
+    let flatpak_repos: Vec<&RepoSource> = app
+        .repos
+        .iter()
+        .filter(|repo| matches!(repo.kind, RepoKind::Flatpak(_)))
+        .collect();
+    let native_repos: Vec<&RepoSource> = app
+        .repos
+        .iter()
+        .filter(|repo| repo.kind == RepoKind::Native)
+        .collect();
+
+    let mut blocks: Vec<View<Message>> = Vec::new();
+
+    let flatpak_rows: Vec<View<Message>> = if flatpak_repos.is_empty() {
+        vec![
+            list_row(tr!("sources-no-flatpak-remotes"))
+                .subtitle(tr!("sources-no-flatpak-remotes-body"))
+                .into(),
+        ]
+    } else {
+        flatpak_repos.into_iter().map(flatpak_repo_row).collect()
+    };
+    blocks.push(
+        section(tr!("sources-flatpak-section"))
+            .suffix(
+                button(tr!("action-add-remote"))
+                    .small()
+                    .on_press(Message::OpenAddRemote),
+            )
+            .rows(flatpak_rows)
+            .into(),
+    );
+
+    let native_rows: Vec<View<Message>> = match &app.native_availability {
+        NativeAvailability::Unavailable(reason) => vec![
+            list_row(tr!("sources-native-unavailable-title"))
+                .subtitle(reason.clone())
+                .into(),
+        ],
+        NativeAvailability::Available if native_repos.is_empty() => {
+            vec![list_row(tr!("sources-no-native-repos")).into()]
+        }
+        NativeAvailability::Available => native_repos.into_iter().map(native_repo_row).collect(),
+    };
+    blocks.push(
+        section(tr!("sources-native-section"))
+            .rows(native_rows)
+            .into(),
+    );
+
+    let content = column(blocks).spacing(20.0).margin(Insets {
+        top: 6.0,
+        right: 18.0,
+        bottom: 18.0,
+        left: 18.0,
+    });
+
+    dialog(tr!("dialog-software-sources"), Message::CloseModal, content)
+        .width(540.0)
+        .max_height(520.0)
+        .dismiss_on_scrim()
+        .into()
+}
+
+pub fn add_remote_dialog(
+    name: &str,
+    url: &str,
+    scope: FlatpakScope,
+    error: Option<&str>,
+) -> View<Message> {
+    let selected_scope = usize::from(scope == FlatpakScope::System);
+    let can_submit = !name.trim().is_empty() && url.trim().starts_with("https://");
+
+    let mut url_row = entry_row(
+        tr!("remote-url-label"),
+        entry(url)
+            .placeholder("https://dl.flathub.org/repo/flathub.flatpakrepo")
+            .on_input(Message::AddRemoteUrl),
+    );
+    if let Some(err) = error {
+        url_row = url_row.error(err);
+    }
+
+    let form = card_list(views![
+        entry_row(
+            tr!("remote-name-label"),
+            entry(name)
+                .placeholder("flathub")
+                .on_input(Message::AddRemoteName),
+        ),
+        url_row,
+        combo_row(
+            tr!("pref-flatpak-scope"),
+            [tr!("scope-user"), tr!("scope-system")],
+            selected_scope,
+            |idx| Message::AddRemoteScope(if idx == 1 {
+                FlatpakScope::System
+            } else {
+                FlatpakScope::User
+            }),
+        ),
+    ]);
+
+    let hint = (!can_submit).then(|| {
+        label(tr!("remote-url-hint"))
+            .font(Font::SMALL)
+            .color(Paint::Foreground(DIM))
+    });
+
+    let content = col![form, ..hint].spacing(8.0).margin(Insets {
+        top: 6.0,
+        right: 20.0,
+        bottom: 16.0,
+        left: 20.0,
+    });
+
+    form_dialog(tr!("dialog-add-remote"), content)
+        .width(460.0)
+        .cancel(tr!("action-cancel"), Message::OpenSources)
+        .confirm(
+            tr!("action-add"),
+            can_submit.then_some(Message::SubmitAddRemote),
+        )
+        .into()
+}
+
+fn flatpak_repo_row(repo: &RepoSource) -> View<Message> {
+    let RepoKind::Flatpak(scope) = repo.kind else {
+        return empty();
+    };
+    let scope_badge = match scope {
+        FlatpakScope::User => tr!("scope-user"),
+        FlatpakScope::System => tr!("scope-system"),
+    };
+    let subtitle = repo
+        .url
+        .as_deref()
+        .or(repo.description.as_deref())
+        .unwrap_or_default();
+
+    let id_for_toggle = repo.id.clone();
+    let remove_btn = icon_button("user-trash-symbolic", tr!("action-remove-remote"))
+        .flat()
+        .small()
+        .on_press(Message::RequestRemoveRemote {
+            name: repo.id.clone(),
+            scope,
+        });
+
+    list_row(repo.title.clone())
+        .subtitle(subtitle)
+        .suffix(badge(scope_badge, BadgeKind::Neutral))
+        .suffix(switch(repo.enabled).on_press(Message::ToggleRepo {
+            id: id_for_toggle,
+            kind: repo.kind,
+            enabled: !repo.enabled,
+        }))
+        .suffix(remove_btn)
+        .into()
+}
+
+fn native_repo_row(repo: &RepoSource) -> View<Message> {
+    let subtitle = repo.description.as_deref().unwrap_or(repo.id.as_str());
+    switch_row(
+        repo.title.clone(),
+        repo.enabled,
+        Message::ToggleRepo {
+            id: repo.id.clone(),
+            kind: RepoKind::Native,
+            enabled: !repo.enabled,
+        },
+    )
+    .subtitle(subtitle)
+    .into()
+}
