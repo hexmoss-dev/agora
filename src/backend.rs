@@ -1,4 +1,7 @@
 pub mod fake;
+pub mod flatpak;
+pub mod local;
+pub mod permissions;
 
 use std::{path::PathBuf, rc::Rc};
 

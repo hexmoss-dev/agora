@@ -1674,14 +1674,14 @@ dependencies = [
 
 [[package]]
 name = "meridian-accent"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "meridian-config",
 ]
 
 [[package]]
 name = "meridian-canvas"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "foldhash",
  "meridian-motion",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "meridian-config-derive",
  "meridian-dirs",
@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-derive"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1715,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-desktop"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libc",
  "meridian-dirs",
@@ -1729,18 +1729,18 @@ dependencies = [
 
 [[package]]
 name = "meridian-device"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "meridian-config",
 ]
 
 [[package]]
 name = "meridian-dirs"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "meridian-files"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-io",
  "jiff",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-i18n"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "fluent-bundle",
  "meridian-dirs",
@@ -1764,14 +1764,14 @@ dependencies = [
 
 [[package]]
 name = "meridian-icons"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "meridian-dirs",
 ]
 
 [[package]]
 name = "meridian-loop"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-channel",
  "async-io",
@@ -1789,11 +1789,11 @@ dependencies = [
 
 [[package]]
 name = "meridian-motion"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "meridian-picture"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-channel",
  "async-process",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-protocols"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "bitflags",
  "wayland-client",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-renderer"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "drm-fourcc",
  "foldhash",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-style"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "meridian-accent",
@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-text"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "parley",
  "skrifa",
@@ -1857,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-time"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "icu_calendar",
  "icu_datetime",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-toolkit"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-vulkan"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ash",
  "rustix",
