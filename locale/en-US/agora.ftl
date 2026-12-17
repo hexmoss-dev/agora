@@ -30,6 +30,7 @@ action-download-prepare = Download and Prepare
 action-install = Install
 action-next-screenshot = Next Screenshot
 action-open = Open
+action-open-updates = Open Updates
 action-previous-screenshot = Previous Screenshot
 action-remove = Remove
 action-remove-remote = Remove Remote
@@ -250,3 +251,13 @@ size-bytes = { $count ->
 size-kb = { $value } KB
 size-mb = { $value } MB
 size-gb = { $value } GB
+
+notification-updates-title = Software Updates Available
+notification-updates-body = { $count ->
+    [one] 1 software update is ready to install.
+   *[other] { $count } software updates are ready to install.
+}
+notification-updates-security-body = { $count ->
+    [one] 1 update ready, including { $security } security update.
+   *[other] { $count } updates ready, including { $security } security updates.
+}

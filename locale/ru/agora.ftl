@@ -30,6 +30,7 @@ action-download-prepare = Скачать и подготовить
 action-install = Установить
 action-next-screenshot = Следующий снимок
 action-open = Открыть
+action-open-updates = Открыть обновления
 action-previous-screenshot = Предыдущий снимок
 action-remove = Удалить
 action-remove-remote = Удалить репозиторий
@@ -260,3 +261,15 @@ size-bytes = { $count ->
 size-kb = { $value } КБ
 size-mb = { $value } МБ
 size-gb = { $value } ГБ
+
+notification-updates-title = Доступны обновления программ
+notification-updates-body = { $count ->
+    [one] Доступно 1 обновление для установки.
+    [few] Доступны { $count } обновления для установки.
+   *[other] Доступно { $count } обновлений для установки.
+}
+notification-updates-security-body = { $count ->
+    [one] Готово 1 обновление, включая обновления безопасности ({ $security }).
+    [few] Готовы { $count } обновления, включая обновления безопасности ({ $security }).
+   *[other] Готово { $count } обновлений, включая обновления безопасности ({ $security }).
+}

@@ -30,6 +30,7 @@ action-download-prepare = Завантажити й підготувати
 action-install = Встановити
 action-next-screenshot = Наступний знімок
 action-open = Відкрити
+action-open-updates = Відкрити оновлення
 action-previous-screenshot = Попередній знімок
 action-remove = Вилучити
 action-remove-remote = Вилучити сховище
@@ -260,3 +261,15 @@ size-bytes = { $count ->
 size-kb = { $value } КБ
 size-mb = { $value } МБ
 size-gb = { $value } ГБ
+
+notification-updates-title = Доступні оновлення програм
+notification-updates-body = { $count ->
+    [one] Доступне 1 оновлення для встановлення.
+    [few] Доступні { $count } оновлення для встановлення.
+   *[other] Доступно { $count } оновлень для встановлення.
+}
+notification-updates-security-body = { $count ->
+    [one] Готове 1 оновлення, зокрема оновлення безпеки ({ $security }).
+    [few] Готові { $count } оновлення, зокрема оновлення безпеки ({ $security }).
+   *[other] Готово { $count } оновлень, зокрема оновлення безпеки ({ $security }).
+}

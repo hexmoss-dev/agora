@@ -2,9 +2,13 @@ use std::process::ExitCode;
 
 use agora::{
     app::{Agora, Message, default_settings},
-    backend::fake::{FakeConfig, spawn_fake_backend},
+    backend::{
+        fake::{FakeConfig, spawn_fake_backend},
+        live::spawn_live_backend,
+    },
     model::APP_ID,
     tr,
+    updates_check::run_check_updates,
 };
 use meridian_toolkit::prelude::*;
 
@@ -20,8 +24,9 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--check-updates") {
-        return ExitCode::SUCCESS;
+        return run_check_updates();
     }
+    let demo_mode = args.iter().any(|arg| arg == "--demo");
 
     let translators = tr!("translator-credits");
     let translators = if translators == "translator-credits" {
@@ -51,8 +56,12 @@ fn main() -> ExitCode {
         .on_open(parse_open_targets)
         .action("show-updates", Message::SelectTab(2))
         .action_with::<String>("show-app", Message::OpenAppUri)
-        .run(|sender| {
-            let backend = spawn_fake_backend(FakeConfig::default());
+        .run(move |sender| {
+            let backend = if demo_mode {
+                spawn_fake_backend(FakeConfig::default())
+            } else {
+                spawn_live_backend()
+            };
             Agora::new(sender, backend, default_settings())
         })
 }

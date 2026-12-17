@@ -1,0 +1,212 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use meridian_toolkit::{
+    notifications::{Notification, Notifier, Priority},
+    settings::Settings,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    backend::{flatpak, packagekit::PackageKitClient, power},
+    model::{APP_ID, PendingUpdate},
+    settings::AgoraPreferences,
+    tr,
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct LastNotified {
+    items: Vec<String>,
+}
+
+pub fn run_check_updates() -> ExitCode {
+    let Ok(mut looping) = meridian_loop::Loop::new() else {
+        tracing::error!("cannot initialize loop for update check");
+        return ExitCode::FAILURE;
+    };
+
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished = std::rc::Rc::clone(&done);
+    meridian_loop::spawn(async move {
+        if let Err(error) = check_and_notify().await {
+            tracing::warn!("background update check failed: {error}");
+        }
+        finished.set(true);
+        meridian_loop::quit();
+    });
+
+    if let Err(error) = looping.run() {
+        tracing::error!("update check loop failed: {error}");
+        return ExitCode::FAILURE;
+    }
+    if done.get() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn check_and_notify() -> Result<(), String> {
+    let settings = Settings::of(APP_ID);
+    let prefs: AgoraPreferences = settings.get();
+    if !prefs.auto_check_updates {
+        return Ok(());
+    }
+
+    let network = power::query_network_status().await;
+    if !network.online || (prefs.skip_metered_connections && network.metered) {
+        return Ok(());
+    }
+
+    let mut updates = meridian_loop::off_thread(|| flatpak::list_updates(true))
+        .await
+        .unwrap_or_default();
+
+    if let Ok(pk) = PackageKitClient::connect().await {
+        let _ = pk.refresh_cache(false, true).await;
+        if let Ok(native_updates) = pk.list_updates(true).await {
+            updates.extend(native_updates);
+        }
+    }
+
+    let state_path = last_notified_path();
+    let previous = read_last_notified(&state_path);
+    let current = fingerprint_updates(&updates);
+
+    if current.is_empty() {
+        let _ = write_last_notified(&state_path, &LastNotified::default());
+        return Ok(());
+    }
+
+    if !should_notify(&previous.items, &current) {
+        return Ok(());
+    }
+
+    let security_count = updates.iter().filter(|item| item.is_security()).count();
+    let body = if security_count > 0 {
+        tr!(
+            "notification-updates-security-body",
+            count = updates.len() as u64,
+            security = security_count as u64
+        )
+    } else {
+        tr!("notification-updates-body", count = updates.len() as u64)
+    };
+
+    let notifier = Notifier::new(APP_ID, "Agora");
+    let note = Notification::new("updates-available", tr!("notification-updates-title"))
+        .body(body)
+        .priority(if security_count > 0 {
+            Priority::High
+        } else {
+            Priority::Normal
+        })
+        .default_action("app.show-updates")
+        .button(tr!("action-open-updates"), "app.show-updates");
+    notifier.send(&note).await.map_err(|err| err.to_string())?;
+
+    let _ = write_last_notified(&state_path, &LastNotified { items: current });
+    Ok(())
+}
+
+pub fn fingerprint_updates(updates: &[PendingUpdate]) -> Vec<String> {
+    let mut keys: Vec<String> = updates
+        .iter()
+        .map(|item| format!("{}={}", item.origin.stable_id(), item.new_version))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+pub fn should_notify(previous: &[String], current: &[String]) -> bool {
+    !current.is_empty() && previous != current
+}
+
+fn last_notified_path() -> PathBuf {
+    meridian_dirs::state_home()
+        .join("agora")
+        .join("last-notified.toml")
+}
+
+fn read_last_notified(path: &Path) -> LastNotified {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_last_notified(path: &Path, state: &LastNotified) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let encoded = toml::to_string(state).map_err(std::io::Error::other)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(encoded.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FlatpakScope, IconSource, OriginKey, UpdateSeverity};
+
+    fn sample_update(name: &str, ver: &str) -> PendingUpdate {
+        PendingUpdate {
+            id: name.to_owned(),
+            app_id: None,
+            origin: OriginKey::Flatpak {
+                scope: FlatpakScope::User,
+                remote: "flathub".to_owned(),
+                ref_name: format!("app/{name}/x86_64/stable"),
+            },
+            name: name.to_owned(),
+            summary: String::new(),
+            icon: IconSource::Fallback,
+            old_version: None,
+            new_version: ver.to_owned(),
+            download_size: None,
+            severity: UpdateSeverity::Normal,
+            changelog: None,
+            requires_restart: false,
+            is_runtime: false,
+        }
+    }
+
+    #[test]
+    fn deduplicates_unchanged_update_sets_and_persists_state() {
+        let first = fingerprint_updates(&[
+            sample_update("org.b.App", "2.0"),
+            sample_update("org.a.App", "1.0"),
+        ]);
+        let same_reordered = fingerprint_updates(&[
+            sample_update("org.a.App", "1.0"),
+            sample_update("org.b.App", "2.0"),
+        ]);
+        let newer = fingerprint_updates(&[
+            sample_update("org.a.App", "1.1"),
+            sample_update("org.b.App", "2.0"),
+        ]);
+        assert!(!should_notify(&first, &same_reordered));
+        assert!(should_notify(&first, &newer));
+        assert!(!should_notify(&first, &[]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("last-notified.toml");
+        write_last_notified(
+            &file,
+            &LastNotified {
+                items: first.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(read_last_notified(&file).items, first);
+    }
+}

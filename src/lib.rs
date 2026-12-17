@@ -7,3 +7,4 @@ pub mod markup;
 pub mod model;
 pub mod settings;
 pub mod ui;
+pub mod updates_check;
