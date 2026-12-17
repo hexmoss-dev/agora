@@ -1,5 +1,6 @@
 pub mod app;
 pub mod backend;
+pub mod catalog;
 pub mod format;
 pub mod i18n;
 pub mod markup;
