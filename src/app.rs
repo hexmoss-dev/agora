@@ -1,14 +1,15 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use meridian_toolkit::{prelude::*, settings::Settings};
+use meridian_toolkit::{Display, prelude::*, settings::Settings};
 
 use crate::{
     backend::{BackendCommand, BackendEvent, BackendHandle, CatalogSnapshot},
+    catalog::media::validate_external_link,
     model::{
-        APP_ID, ActiveJob, AppEntry, AppId, BackendError, Category, FlatpakScope, JobPhase,
-        LocalPackageInfo, MAX_SEARCH_APPS, MAX_SEARCH_SYSTEM_PACKAGES, NativeAvailability,
-        OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact, RepoKind, RepoSource,
-        RuntimeEntry, SourceFilter, SourceKind, SystemPackage,
+        APP_ID, ActiveJob, AppEntry, AppId, BackendError, Category, FlatpakScope, IconSource,
+        JobPhase, LocalPackageInfo, MAX_SEARCH_APPS, MAX_SEARCH_SYSTEM_PACKAGES,
+        NativeAvailability, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact, RepoKind,
+        RepoSource, RuntimeEntry, SourceFilter, SourceKind, SystemPackage,
     },
     settings::{AgoraPreferences, CheckInterval, FlatpakScopeSetting, PreferredSourceSetting},
     tr, ui,
@@ -110,6 +111,7 @@ pub enum Message {
     OpenLightbox(AppId, usize),
     StepLightbox(isize),
     LaunchApp(AppId),
+    LaunchFinished(String, Result<(), String>),
     InstallOrigin {
         app_id: Option<AppId>,
         app_name: String,
@@ -165,6 +167,7 @@ pub enum Message {
 
 pub struct Agora {
     pub(crate) sender: Sender<Message>,
+    pub(crate) display: Option<Display>,
     pub(crate) backend: BackendHandle,
     pub(crate) settings: Settings,
     pub(crate) prefs: AgoraPreferences,
@@ -178,6 +181,8 @@ pub struct Agora {
     pub(crate) search_filter: SourceFilter,
     pub(crate) installed_filter: SourceFilter,
     pub(crate) apps: Vec<AppEntry>,
+    apps_by_id: HashMap<AppId, usize>,
+    category_counts: Vec<(Category, usize)>,
     pub(crate) runtimes: Vec<RuntimeEntry>,
     pub(crate) updates: Vec<PendingUpdate>,
     pub(crate) repos: Vec<RepoSource>,
@@ -197,11 +202,17 @@ pub struct Agora {
 }
 
 impl Agora {
-    pub fn new(sender: Sender<Message>, backend: BackendHandle, settings: Settings) -> Self {
+    pub fn new(
+        sender: Sender<Message>,
+        display: Option<Display>,
+        backend: BackendHandle,
+        settings: Settings,
+    ) -> Self {
         let prefs: AgoraPreferences = settings.get();
         backend.send(BackendCommand::LoadInitial);
         Self {
             sender,
+            display,
             backend,
             settings,
             prefs,
@@ -215,6 +226,8 @@ impl Agora {
             search_filter: SourceFilter::All,
             installed_filter: SourceFilter::All,
             apps: Vec::new(),
+            apps_by_id: HashMap::new(),
+            category_counts: Vec::new(),
             runtimes: Vec::new(),
             updates: Vec::new(),
             repos: Vec::new(),
@@ -235,7 +248,8 @@ impl Agora {
     }
 
     pub fn app_by_id(&self, id: &AppId) -> Option<&AppEntry> {
-        self.apps.iter().find(|entry| entry.id == *id)
+        let &index = self.apps_by_id.get(id)?;
+        self.apps.get(index)
     }
 
     pub fn is_loading(&self) -> bool {
@@ -333,34 +347,28 @@ impl Agora {
             .collect()
     }
 
-    pub fn categories_with_apps(&self) -> Vec<(Category, usize)> {
-        Category::ALL
-            .into_iter()
-            .filter_map(|category| {
-                let count = self
-                    .apps
-                    .iter()
-                    .filter(|entry| entry.categories.contains(&category))
-                    .count();
-                (count > 0).then_some((category, count))
-            })
-            .collect()
+    pub fn categories_with_apps(&self) -> &[(Category, usize)] {
+        &self.category_counts
     }
 
     pub fn apps_in_category(&self, category: Category, filter: SourceFilter) -> Vec<&AppEntry> {
-        let mut list: Vec<&AppEntry> = self
-            .apps
+        self.apps
             .iter()
             .filter(|entry| entry.categories.contains(&category) && entry.matches_filter(filter))
-            .collect();
-        list.sort_by(|a, b| a.name.cmp(&b.name));
-        list
+            .collect()
     }
 
     fn apply_snapshot(&mut self, snapshot: CatalogSnapshot) {
         self.loading = false;
         self.checking_updates = false;
         self.apps = snapshot.apps;
+        self.apps_by_id = self
+            .apps
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.id.clone(), index))
+            .collect();
+        self.category_counts = compute_category_counts(&self.apps);
         self.runtimes = snapshot.runtimes;
         self.updates = snapshot.updates;
         self.repos = snapshot.repos;
@@ -492,18 +500,28 @@ impl Agora {
 
     fn open_app(&mut self, app_id: AppId) {
         let preferred = SourceKind::from(self.prefs.preferred_source);
-        let selected_origin = self
-            .app_by_id(&app_id)
-            .and_then(|entry| entry.default_origin(preferred))
-            .map(|origin| origin.key.clone());
-        let screenshot_count = self
-            .app_by_id(&app_id)
-            .map_or(0, |entry| entry.screenshots.len());
+        let (selected_origin, screenshot_count, needs_remote_icon) =
+            self.app_by_id(&app_id).map_or((None, 0, false), |entry| {
+                (
+                    entry
+                        .default_origin(preferred)
+                        .map(|origin| origin.key.clone()),
+                    entry.screenshots.len(),
+                    matches!(entry.icon, IconSource::RemoteUrl(_)),
+                )
+            });
         self.stack.push(PushedPage::AppDetails {
             app_id: app_id.clone(),
             selected_origin,
             screenshot_index: 0,
         });
+        if needs_remote_icon {
+            self.backend.send(BackendCommand::FetchMedia {
+                app_id: app_id.clone(),
+                screenshot_index: None,
+                full_resolution: false,
+            });
+        }
         if screenshot_count > 0 {
             self.backend.send(BackendCommand::FetchMedia {
                 app_id,
@@ -693,14 +711,36 @@ impl Agora {
                 None
             }
             Message::LaunchApp(app_id) => {
-                if let Some(app) = self.app_by_id(&app_id) {
-                    let desktop_id = app.desktop_launch_id().to_owned();
-                    self.sender.open_in(desktop_id, "");
+                self.launch_installed_app(&app_id);
+                None
+            }
+            Message::LaunchFinished(name, result) => {
+                if let Err(error) = result {
+                    tracing::warn!("could not launch {name}: {error}");
+                    self.sender.toast(tr!("toast-launch-failed", name = name));
                 }
                 None
             }
             other => Some(other),
         }
+    }
+
+    fn launch_installed_app(&self, app_id: &AppId) {
+        let Some(app) = self.app_by_id(app_id) else {
+            return;
+        };
+        let desktop_id = app.desktop_launch_id().to_owned();
+        let name = app.name.clone();
+        let token = self
+            .display
+            .as_ref()
+            .and_then(|display| display.activation_token(Some(app.id.as_str())));
+        self.sender
+            .spawn(async move {
+                let outcome = launch_desktop_entry(desktop_id, token).await;
+                Message::LaunchFinished(name, outcome)
+            })
+            .detach();
     }
 
     fn step_lightbox(&mut self, delta: isize) {
@@ -959,7 +999,14 @@ impl Agora {
             Message::SetNativeOfflineUpdates(offline) => {
                 self.change_prefs(move |prefs| prefs.native_offline_updates = offline);
             }
-            Message::OpenExternalUrl(url) => self.sender.open(url),
+            Message::OpenExternalUrl(url) => {
+                if let Some(safe_url) = validate_external_link(&url) {
+                    self.sender.open(safe_url);
+                } else {
+                    tracing::warn!("blocked non-http external link: {url}");
+                    self.sender.toast(tr!("toast-invalid-link"));
+                }
+            }
             Message::DismissNativeBanner => self.native_banner_dismissed = true,
             Message::DismissErrorBanner => self.error_banner = None,
             Message::CloseModal => self.modal = ActiveModal::None,
@@ -1030,6 +1077,40 @@ fn listen_backend_events(key: BackendEventsKey, sender: Sender<Message>) -> meri
 
 pub fn default_settings() -> Settings {
     Settings::of(APP_ID)
+}
+
+fn compute_category_counts(apps: &[AppEntry]) -> Vec<(Category, usize)> {
+    let mut counts = [0_usize; Category::ALL.len()];
+    for entry in apps {
+        for category in &entry.categories {
+            if let Some(pos) = Category::ALL.iter().position(|item| item == category) {
+                counts[pos] += 1;
+            }
+        }
+    }
+    Category::ALL
+        .into_iter()
+        .zip(counts)
+        .filter(|(_, count)| *count > 0)
+        .collect()
+}
+
+async fn launch_desktop_entry(desktop_id: String, token: Option<String>) -> Result<(), String> {
+    let entry = meridian_loop::off_thread(move || meridian_desktop::apps::find(&desktop_id))
+        .await
+        .map_err(|_| "desktop lookup worker panicked".to_owned())?
+        .ok_or_else(|| "application desktop entry not found".to_owned())?;
+    let bus = meridian_loop::bus::session().await.ok();
+    let launch_cfg = meridian_desktop::launch::Launch {
+        token,
+        bus: bus.as_ref(),
+        scope: true,
+        ..meridian_desktop::launch::Launch::default()
+    };
+    meridian_desktop::launch::launch(&entry, &[], &launch_cfg)
+        .await
+        .map(drop)
+        .map_err(|err| err.to_string())
 }
 
 fn search_rank(entry: &AppEntry, needle: &str) -> Option<u8> {

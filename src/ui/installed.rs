@@ -27,14 +27,13 @@ pub fn view(app: &Agora) -> View<Message> {
         ));
     }
 
-    let mut installed_apps: Vec<&AppEntry> = app
+    let installed_apps: Vec<&AppEntry> = app
         .apps
         .iter()
         .filter(|entry| {
             entry.is_installed() && matches_installed_filter(entry, app.installed_filter)
         })
         .collect();
-    installed_apps.sort_by(|a, b| a.name.cmp(&b.name));
 
     if installed_apps.is_empty() {
         page_sections.push(

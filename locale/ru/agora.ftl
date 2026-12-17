@@ -252,6 +252,8 @@ toast-auth-canceled = Авторизация отменена
 toast-sources-updated = Источники программ обновлены
 toast-restarting-for-updates = Перезагрузка для установки обновлений…
 toast-app-not-found = Приложение { $id } не найдено
+toast-launch-failed = Не удалось открыть { $name }
+toast-invalid-link = Заблокирована ссылка с неподдерживаемой схемой
 
 size-bytes = { $count ->
     [one] 1 байт

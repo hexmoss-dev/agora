@@ -1,11 +1,14 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
+    os::fd::AsFd,
     path::PathBuf,
     rc::Rc,
+    time::Duration,
 };
 
 use libflatpak::gio::{self, prelude::CancellableExt};
+use meridian_desktop::apps::Watcher;
 
 use crate::{
     backend::{
@@ -27,11 +30,13 @@ use crate::{
 };
 
 const MAX_CONCURRENT_MEDIA_DOWNLOADS: usize = 4;
+const EXTERNAL_WATCH_DEBOUNCE: Duration = Duration::from_millis(600);
 
 pub fn spawn_live_backend() -> BackendHandle {
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let (evt_tx, evt_rx) = async_channel::unbounded();
     let coordinator = Rc::new(RefCell::new(LiveCoordinator::new(evt_tx)));
+    start_desktop_watcher(&coordinator);
 
     meridian_loop::spawn(async move {
         while let Ok(command) = cmd_rx.recv().await {
@@ -40,6 +45,40 @@ pub fn spawn_live_backend() -> BackendHandle {
     });
 
     BackendHandle::new(cmd_tx, evt_rx)
+}
+
+fn start_desktop_watcher(coordinator: &Rc<RefCell<LiveCoordinator>>) {
+    let Ok(watcher) = Watcher::new() else {
+        return;
+    };
+    let Ok(fd) = watcher.as_fd().try_clone_to_owned() else {
+        return;
+    };
+    let watcher = RefCell::new(watcher);
+    let weak = Rc::downgrade(coordinator);
+    let debounce: Rc<RefCell<Option<meridian_loop::Source>>> = Rc::default();
+    if let Ok(source) = meridian_loop::readable(fd, move || {
+        let Some(coord) = weak.upgrade() else {
+            return false;
+        };
+        if !watcher.borrow_mut().changed() {
+            return true;
+        }
+        let coord_for_reload = Rc::clone(&coord);
+        let timer = meridian_loop::after(EXTERNAL_WATCH_DEBOUNCE, move || {
+            let busy = {
+                let state = coord_for_reload.borrow();
+                state.native_running || !state.flatpak_cancels.is_empty()
+            };
+            if !busy {
+                meridian_loop::spawn(LiveCoordinator::load_all(coord_for_reload, false));
+            }
+        });
+        debounce.replace(Some(timer));
+        true
+    }) {
+        coordinator.borrow_mut().desktop_watch = Some(source);
+    }
 }
 
 enum NativeQueuedJob {
@@ -91,10 +130,12 @@ struct LiveCoordinator {
     next_job_id: u64,
     flatpak_cancels: HashMap<u64, gio::Cancellable>,
     pk_tx_paths: HashMap<u64, String>,
+    active_search_tx: Option<(u64, String)>,
     native_queue: VecDeque<NativeQueuedJob>,
     native_running: bool,
     media_in_flight: HashSet<(AppId, Option<usize>, bool)>,
     media_active_count: usize,
+    desktop_watch: Option<meridian_loop::Source>,
 }
 
 impl LiveCoordinator {
@@ -109,10 +150,12 @@ impl LiveCoordinator {
             next_job_id: 1,
             flatpak_cancels: HashMap::new(),
             pk_tx_paths: HashMap::new(),
+            active_search_tx: None,
             native_queue: VecDeque::new(),
             native_running: false,
             media_in_flight: HashSet::new(),
             media_active_count: 0,
+            desktop_watch: None,
         }
     }
 
@@ -253,18 +296,26 @@ impl LiveCoordinator {
             return;
         };
 
-        let mut apps = catalog::merge_catalog(
-            records,
-            &fp_installed,
-            &native_installed,
-            native_availability.is_available(),
-        );
         let media = this.borrow().media.clone();
-        hydrate_cached_media(&mut apps, &media);
+        let native_ok = native_availability.is_available();
+        let merged = meridian_loop::off_thread(move || {
+            let mut apps =
+                catalog::merge_catalog(records, &fp_installed, &native_installed, native_ok);
+            hydrate_cached_media(&mut apps, &media);
+            let enriched_native = enrich_native_updates(native_updates, &apps, &native_installed);
+            updates.extend(enriched_native);
+            repos.extend(native_repos);
+            (apps, updates, repos)
+        })
+        .await;
 
-        let enriched_native = enrich_native_updates(native_updates, &apps, &native_installed);
-        updates.extend(enriched_native);
-        repos.extend(native_repos);
+        let Ok((apps, updates, repos)) = merged else {
+            this.borrow()
+                .emit(BackendEvent::NoticeError(BackendError::Failed(
+                    "Catalog merge worker failed".to_owned(),
+                )));
+            return;
+        };
 
         let now_epoch = jiff::Timestamp::now().as_second();
         let snapshot = CatalogSnapshot {
@@ -299,16 +350,50 @@ impl LiveCoordinator {
     }
 
     async fn search_system_packages(this: Rc<RefCell<Self>>, query: String, generation: u64) {
-        let pk = this.borrow().pk.clone();
-        let packages = if let Some(client) = pk {
-            client.search_names(&query).await.unwrap_or_default()
-        } else {
-            Vec::new()
+        let (pk, prev_tx) = {
+            let mut state = this.borrow_mut();
+            let prev = state
+                .active_search_tx
+                .take()
+                .filter(|(prev_gen, _)| *prev_gen < generation);
+            (state.pk.clone(), prev)
         };
-        this.borrow().emit(BackendEvent::SystemSearchResults {
-            generation,
-            packages,
+        let Some(client) = pk else {
+            this.borrow().emit(BackendEvent::SystemSearchResults {
+                generation,
+                packages: Vec::new(),
+            });
+            return;
+        };
+        if let Some((_, old_path)) = prev_tx {
+            let _ = client.cancel_transaction(&old_path).await;
+        }
+        let (path_tx, path_rx) = async_channel::bounded(1);
+        let this_path = Rc::clone(&this);
+        let watcher = meridian_loop::Task::start(async move {
+            if let Ok(path) = path_rx.recv().await {
+                this_path.borrow_mut().active_search_tx = Some((generation, path));
+            }
         });
+        let packages = client
+            .search_names(&query, Some(path_tx))
+            .await
+            .unwrap_or_default();
+        drop(watcher);
+        {
+            let mut state = this.borrow_mut();
+            if state
+                .active_search_tx
+                .as_ref()
+                .is_some_and(|(active_gen, _)| *active_gen == generation)
+            {
+                state.active_search_tx = None;
+            }
+            state.emit(BackendEvent::SystemSearchResults {
+                generation,
+                packages,
+            });
+        }
     }
 
     async fn simulate_remove(

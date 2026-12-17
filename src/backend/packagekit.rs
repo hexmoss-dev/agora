@@ -51,6 +51,9 @@ const ERR_TRANSACTION_CANCELLED: u32 = 18;
 const ERR_NOT_AUTHORIZED: u32 = 37;
 
 const RESOLVE_CHUNK_SIZE: usize = 250;
+// Bounds signal accumulation against pathological or flooding daemon responses.
+const MAX_PK_PACKAGES: usize = 100_000;
+const MAX_PK_REPOS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedPackageId {
@@ -204,7 +207,11 @@ impl PackageKitClient {
         Ok(all)
     }
 
-    pub async fn search_names(&self, query: &str) -> Result<Vec<SystemPackage>, BackendError> {
+    pub async fn search_names(
+        &self,
+        query: &str,
+        tx_path_out: Option<async_channel::Sender<String>>,
+    ) -> Result<Vec<SystemPackage>, BackendError> {
         let terms: Vec<String> = query
             .split_whitespace()
             .filter(|part| !part.is_empty())
@@ -214,7 +221,7 @@ impl PackageKitClient {
             return Ok(Vec::new());
         }
         let outcome = self
-            .run_tx(false, true, None, None, move |bus, path| {
+            .run_tx(false, true, tx_path_out, None, move |bus, path| {
                 let terms = terms.clone();
                 async move {
                     let refs: Vec<&str> = terms.iter().map(String::as_str).collect();
@@ -545,7 +552,43 @@ impl PackageKitClient {
                 .map_or(1, |(items,)| items.len().max(1));
             return OfflineUpdateState::Prepared { count };
         }
-        OfflineUpdateState::None
+        self.read_offline_results().await
+    }
+
+    async fn read_offline_results(&self) -> OfflineUpdateState {
+        let Ok(reply) = self
+            .bus
+            .call_method(
+                Some(PK_SERVICE),
+                PK_PATH,
+                Some(PK_OFFLINE_IFACE),
+                "GetResults",
+                &(),
+            )
+            .await
+        else {
+            return OfflineUpdateState::None;
+        };
+        let Ok((results,)) = reply.body().deserialize::<(Properties,)>() else {
+            return OfflineUpdateState::None;
+        };
+        if results.is_empty() {
+            return OfflineUpdateState::None;
+        }
+        let succeeded = results
+            .get("Success")
+            .and_then(|val| bool::try_from(val).ok())
+            .unwrap_or(false);
+        if succeeded {
+            OfflineUpdateState::CompletedSuccess
+        } else {
+            let detail = results
+                .get("ErrorDetails")
+                .and_then(|val| String::try_from(val.try_clone().ok()?).ok())
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "Offline update did not complete".to_owned());
+            OfflineUpdateState::CompletedError(detail)
+        }
     }
 
     pub async fn trigger_offline_update(&self) -> Result<(), BackendError> {
@@ -717,12 +760,16 @@ fn handle_tx_signal(msg: &zbus::Message, outcome: &mut TxOutcome) -> bool {
     };
     match member.as_str() {
         "Package" => {
-            if let Some((info, pkg_id, summary)) = bus::body::<(u32, String, String)>(msg) {
+            if outcome.packages.len() < MAX_PK_PACKAGES
+                && let Some((info, pkg_id, summary)) = bus::body::<(u32, String, String)>(msg)
+            {
                 outcome.packages.push((info, pkg_id, summary));
             }
         }
         "RepoDetail" => {
-            if let Some((repo_id, description, enabled)) = bus::body::<(String, String, bool)>(msg)
+            if outcome.repos.len() < MAX_PK_REPOS
+                && let Some((repo_id, description, enabled)) =
+                    bus::body::<(String, String, bool)>(msg)
             {
                 let title = if description.trim().is_empty() {
                     repo_id.clone()

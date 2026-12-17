@@ -27,10 +27,19 @@ impl MarkupSpan {
     }
 }
 
+const MAX_MARKUP_BYTES: usize = 256 * 1024;
+
 pub fn parse_appstream_markup(raw: &str) -> Vec<MarkupBlock> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Vec::new();
+    }
+    if trimmed.len() > MAX_MARKUP_BYTES {
+        let mut end = MAX_MARKUP_BYTES;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        return fallback_paragraphs(&trimmed[..end]);
     }
     let wrapped = format!("<root>{trimmed}</root>");
     let Ok(doc) = Document::parse(&wrapped) else {

@@ -13,10 +13,11 @@ use url::{Host, Url};
 
 pub const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_SCREENSHOT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_DESCRIPTOR_BYTES: u64 = 1024 * 1024;
 pub const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_REDIRECTS: u32 = 5;
+const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -26,6 +27,8 @@ pub enum MediaError {
     Http(String),
     #[error("media file exceeds size limit ({0} bytes)")]
     TooLarge(u64),
+    #[error("too many redirects")]
+    TooManyRedirects,
     #[error("cache I/O error: {0}")]
     Io(#[from] io::Error),
 }
@@ -60,7 +63,7 @@ impl MediaCache {
         }
 
         fs::create_dir_all(&self.root)?;
-        let bytes = download_bounded(url.as_str(), max_bytes)?;
+        let bytes = download_https_bounded(url.as_str(), max_bytes)?;
 
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
         tmp.write_all(&bytes)?;
@@ -100,6 +103,54 @@ pub fn validate_media_url(raw_url: &str) -> Result<Url, MediaError> {
         )));
     }
     Ok(url)
+}
+
+pub fn validate_external_link(raw_url: &str) -> Option<String> {
+    let url = Url::parse(raw_url.trim()).ok()?;
+    matches!(url.scheme(), "https" | "http").then(|| url.to_string())
+}
+
+pub fn resolve_redirect_url(current: &Url, location: &str) -> Result<Url, MediaError> {
+    let joined = current
+        .join(location.trim())
+        .map_err(|err| MediaError::InvalidUrl(err.to_string()))?;
+    validate_media_url(joined.as_str())
+}
+
+pub fn download_https_bounded(raw_url: &str, max_bytes: u64) -> Result<Vec<u8>, MediaError> {
+    let mut current = validate_media_url(raw_url)?;
+    let agent = http_agent();
+
+    for _ in 0..=MAX_REDIRECTS {
+        let response = agent
+            .get(current.as_str())
+            .call()
+            .map_err(|err| MediaError::Http(err.to_string()))?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|val| val.to_str().ok())
+                .ok_or_else(|| MediaError::Http("redirect missing Location header".to_owned()))?;
+            current = resolve_redirect_url(&current, location)?;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(MediaError::Http(format!("HTTP {status}")));
+        }
+
+        let mut body = response.into_body();
+        let mut reader = body.as_reader().take(max_bytes + 1);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(MediaError::TooLarge(max_bytes));
+        }
+        return Ok(bytes);
+    }
+
+    Err(MediaError::TooManyRedirects)
 }
 
 fn is_blocked_host(host: &Host<&str>) -> bool {
@@ -164,32 +215,18 @@ fn http_agent() -> &'static ureq::Agent {
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(provider)
             .build();
+        // Redirects are followed manually so every hop passes host and scheme checks.
         ureq::Agent::config_builder()
             .https_only(true)
+            .http_status_as_error(false)
+            .max_redirects(0)
             .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(READ_TIMEOUT))
-            .max_redirects(MAX_REDIRECTS)
             .tls_config(tls)
             .build()
             .into()
     })
-}
-
-fn download_bounded(url: &str, max_bytes: u64) -> Result<Vec<u8>, MediaError> {
-    let response = http_agent()
-        .get(url)
-        .call()
-        .map_err(|err| MediaError::Http(err.to_string()))?;
-
-    let mut body = response.into_body();
-    let mut reader = body.as_reader().take(max_bytes + 1);
-    let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(MediaError::TooLarge(max_bytes));
-    }
-    Ok(bytes)
 }
 
 fn touch_mtime(path: &Path) {
@@ -244,9 +281,24 @@ mod tests {
         assert!(validate_media_url("file:///etc/passwd").is_err());
         assert!(validate_media_url("https://localhost/a.png").is_err());
         assert!(validate_media_url("https://127.0.0.1/a.png").is_err());
+        assert!(validate_media_url("https://169.254.169.254/latest").is_err());
         assert!(validate_media_url("https://192.168.1.5/a.png").is_err());
         assert!(validate_media_url("https://[::1]/a.png").is_err());
+        assert!(validate_media_url("https://[::ffff:127.0.0.1]/a.png").is_err());
         assert!(validate_media_url("https://dl.flathub.org/media/app.png").is_ok());
+    }
+
+    #[test]
+    fn validates_redirect_hops_and_external_links() {
+        let base = Url::parse("https://dl.flathub.org/repo/app.png").unwrap();
+        assert!(resolve_redirect_url(&base, "https://127.0.0.1/secret").is_err());
+        assert!(resolve_redirect_url(&base, "http://dl.flathub.org/app.png").is_err());
+        assert!(resolve_redirect_url(&base, "/cdn/app.png").is_ok());
+
+        assert!(validate_external_link("https://www.blender.org").is_some());
+        assert!(validate_external_link("http://example.org").is_some());
+        assert!(validate_external_link("file:///etc/passwd").is_none());
+        assert!(validate_external_link("javascript:alert(1)").is_none());
     }
 
     #[test]

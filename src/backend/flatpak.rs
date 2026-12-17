@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
-    fs,
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -12,7 +13,10 @@ use libflatpak::{Installation, RefKind, Remote, Transaction, gio, glib, prelude:
 
 use crate::{
     backend::permissions::parse_flatpak_permissions,
-    catalog::{FlatpakInstalledState, media::validate_media_url},
+    catalog::{
+        FlatpakInstalledState,
+        media::{MAX_DESCRIPTOR_BYTES, download_https_bounded, validate_media_url},
+    },
     model::{
         ActiveJob, AppId, BackendError, FlatpakScope, IconSource, JobKind, JobPhase, LocalFileKind,
         LocalPackageInfo, OriginKey, PendingUpdate, RepoKind, RepoSource, RuntimeEntry,
@@ -370,8 +374,7 @@ fn populate_transaction(
 fn add_local_install_op(tx: &Transaction, info: &LocalPackageInfo) -> Result<(), BackendError> {
     match info.kind {
         LocalFileKind::FlatpakRef => {
-            let raw =
-                fs::read(&info.path).map_err(|err| BackendError::InvalidInput(err.to_string()))?;
+            let raw = read_bounded_descriptor(&info.path)?;
             let bytes = glib::Bytes::from_owned(raw);
             tx.add_install_flatpakref(&bytes)
                 .map_err(|err| map_glib_error(&err))
@@ -477,9 +480,20 @@ pub fn add_remote(scope: FlatpakScope, name: &str, url: &str) -> Result<(), Back
     let validated =
         validate_media_url(url).map_err(|err| BackendError::InvalidInput(err.to_string()))?;
     let inst = open_installation(scope)?;
-    let remote = Remote::new(trimmed_name);
-    remote.set_url(validated.as_str());
-    remote.set_title(trimmed_name);
+    let is_repo_file = Path::new(validated.path())
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("flatpakrepo"));
+    let remote = if is_repo_file {
+        let bytes = download_https_bounded(validated.as_str(), MAX_DESCRIPTOR_BYTES)
+            .map_err(|err| BackendError::Network(err.to_string()))?;
+        Remote::from_file(trimmed_name, &glib::Bytes::from_owned(bytes))
+            .map_err(|err| map_glib_error(&err))?
+    } else {
+        let remote = Remote::new(trimmed_name);
+        remote.set_url(validated.as_str());
+        remote.set_title(trimmed_name);
+        remote
+    };
     inst.add_remote(&remote, true, gio::Cancellable::NONE)
         .map_err(|err| map_glib_error(&err))
 }
@@ -495,7 +509,7 @@ fn add_remote_from_file(
     path: &Path,
     name: &str,
 ) -> Result<String, BackendError> {
-    let bytes = fs::read(path).map_err(|err| BackendError::InvalidInput(err.to_string()))?;
+    let bytes = read_bounded_descriptor(path)?;
     let remote = Remote::from_file(name, &glib::Bytes::from_owned(bytes))
         .map_err(|err| map_glib_error(&err))?;
     let inst = open_installation(scope)?;
@@ -504,12 +518,38 @@ fn add_remote_from_file(
     Ok(format!("{name} added"))
 }
 
+fn read_bounded_descriptor(path: &Path) -> Result<Vec<u8>, BackendError> {
+    let file = File::open(path).map_err(|err| BackendError::InvalidInput(err.to_string()))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| BackendError::InvalidInput(err.to_string()))?;
+    if !meta.is_file() {
+        return Err(BackendError::InvalidInput(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_DESCRIPTOR_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|err| BackendError::InvalidInput(err.to_string()))?;
+    if buf.len() as u64 > MAX_DESCRIPTOR_BYTES {
+        return Err(BackendError::InvalidInput(format!(
+            "{} exceeds 1 MB descriptor limit",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
 fn delete_app_data_dir(app_id: &str) -> std::io::Result<()> {
     if !is_safe_app_id(app_id) {
         return Ok(());
     }
     let dir: PathBuf = meridian_dirs::home().join(".var").join("app").join(app_id);
-    if dir.is_dir() {
+    if let Ok(meta) = fs::symlink_metadata(&dir)
+        && meta.file_type().is_dir()
+    {
         fs::remove_dir_all(dir)?;
     }
     Ok(())

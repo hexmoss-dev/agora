@@ -41,8 +41,8 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
 
     let categories: Vec<View<Message>> = app
         .categories_with_apps()
-        .into_iter()
-        .map(|(category, count)| category_tile(category, count))
+        .iter()
+        .map(|&(category, count)| category_tile(category, count))
         .collect();
     if !categories.is_empty() {
         blocks.push(

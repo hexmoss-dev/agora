@@ -12,7 +12,7 @@ fn start_driver(config: FakeConfig) -> (AppDriver<Agora>, tempfile::TempDir) {
     let settings = Settings::in_folder(dir.path());
     let mut driver = AppDriver::with_size(1040.0, 720.0, move |sender| {
         let backend = spawn_fake_backend(config);
-        Agora::new(sender, backend, settings)
+        Agora::new(sender, None, backend, settings)
     });
     driver.run_until("catalog loads", |d| d.with(|app| !app.is_loading()));
     (driver, dir)
@@ -218,4 +218,14 @@ fn installed_tab_shows_unused_runtime_cleanup_and_preferences_persist() {
     driver.shortcut("<Control>comma");
     assert!(driver.shows("Preferences"));
     assert!(driver.shows("Preferred Source"));
+}
+
+#[test]
+fn external_link_blocks_non_http_schemes_and_updates_shows_changelog() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    driver.send(Message::OpenExternalUrl("file:///etc/passwd".to_owned()));
+    assert!(driver.shows("Blocked link with unsupported scheme"));
+
+    driver.shortcut("<Control>3");
+    assert!(driver.shows("What's New"));
 }

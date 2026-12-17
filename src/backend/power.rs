@@ -65,9 +65,12 @@ pub async fn sync_update_timer(prefs: &AgoraPreferences) {
         .join("user")
         .join("agora-updates.timer.d");
     let dropin = dir.join("override.conf");
+    let prefs_owned = prefs.clone();
 
-    if let Err(error) = write_timer_override(&dir, &dropin, prefs) {
-        tracing::warn!("could not write update timer override: {error}");
+    let written =
+        meridian_loop::off_thread(move || write_timer_override(&dir, &dropin, &prefs_owned)).await;
+    if !matches!(written, Ok(Ok(()))) {
+        tracing::warn!("could not write update timer override");
         return;
     }
 

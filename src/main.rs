@@ -56,13 +56,13 @@ fn main() -> ExitCode {
         .on_open(parse_open_targets)
         .action("show-updates", Message::SelectTab(2))
         .action_with::<String>("show-app", Message::OpenAppUri)
-        .run(move |sender| {
+        .run_on(move |sender, display| {
             let backend = if demo_mode {
                 spawn_fake_backend(FakeConfig::default())
             } else {
                 spawn_live_backend()
             };
-            Agora::new(sender, backend, default_settings())
+            Agora::new(sender, Some(display.clone()), backend, default_settings())
         })
 }
 

@@ -37,9 +37,11 @@ pub fn page(
         page_sections.push(screenshots_block(entry, screenshot_index));
     }
 
-    let description_blocks = parse_appstream_markup(&entry.description_markup);
-    if !description_blocks.is_empty() {
-        let rich = render_rich_text(&description_blocks, Message::OpenExternalUrl);
+    if !entry.description_markup.trim().is_empty() {
+        let rich = memo(
+            entry.description_markup.clone(),
+            build_description_rich_text,
+        );
         page_sections.push(
             col![label(tr!("details-description")).font(Font::HEADING), rich,]
                 .spacing(8.0)
@@ -483,6 +485,15 @@ pub fn lightbox_view(app: &Agora, app_id: &AppId, index: usize) -> Option<View<M
     }
 
     Some(box_view.into())
+}
+
+#[expect(
+    clippy::ptr_arg,
+    reason = "meridian_toolkit::memo requires fn(&D) -> View<M> where D is String"
+)]
+fn build_description_rich_text(markup: &String) -> View<Message> {
+    let blocks = parse_appstream_markup(markup);
+    render_rich_text(&blocks, Message::OpenExternalUrl)
 }
 
 fn loading_placeholder(caption: Option<String>) -> View<Message> {

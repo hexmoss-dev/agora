@@ -17,6 +17,12 @@ pub fn view(app: &Agora) -> View<Message> {
     let mut page_sections: Vec<View<Message>> = Vec::new();
     page_sections.push(summary_header(app));
 
+    let active_jobs = app.active_jobs_sorted();
+    if !active_jobs.is_empty() {
+        let rows: Vec<View<Message>> = active_jobs.into_iter().map(job_progress_row).collect();
+        page_sections.push(section(tr!("installed-active-jobs")).rows(rows).into());
+    }
+
     let app_updates: Vec<&PendingUpdate> = app
         .updates
         .iter()
@@ -115,6 +121,23 @@ fn app_update_row(app: &Agora, update: &PendingUpdate) -> View<Message> {
     row_view = row_view.suffix(update_btn);
     if let Some(app_id) = &update.app_id {
         row_view = row_view.on_press(Message::OpenApp(app_id.clone()));
+    }
+    if let Some(notes) = update
+        .changelog
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let note_view = label(notes.to_owned())
+            .font(Font::SMALL)
+            .color(Paint::Foreground(DIM))
+            .wrap()
+            .margin(Insets::xy(14.0, 10.0));
+        return col![
+            row_view,
+            expander_row(tr!("details-whats-new"), [note_view]),
+        ]
+        .into();
     }
     row_view.into()
 }

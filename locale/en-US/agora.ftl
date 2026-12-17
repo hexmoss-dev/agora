@@ -243,6 +243,8 @@ toast-auth-canceled = Authorization canceled
 toast-sources-updated = Software sources updated
 toast-restarting-for-updates = Restarting to install updates…
 toast-app-not-found = Could not find application { $id }
+toast-launch-failed = Could not open { $name }
+toast-invalid-link = Blocked link with unsupported scheme
 
 size-bytes = { $count ->
     [one] 1 byte

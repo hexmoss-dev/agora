@@ -594,6 +594,7 @@ fn sample_apps(native_available: bool) -> Vec<AppEntry> {
     if native_available {
         apps.push(sample_caret());
     }
+    apps.sort_by_key(|entry| entry.name.to_lowercase());
     apps
 }
 
