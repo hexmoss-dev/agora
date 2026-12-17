@@ -216,7 +216,7 @@ fn build_pinned_bars(app: &Agora) -> Option<View<Message>> {
 
 fn build_pushed_page(app: &Agora, pushed: &PushedPage, cx: &Context) -> Page<Message> {
     match pushed {
-        PushedPage::Category { category, filter } => category::page(app, *category, *filter),
+        PushedPage::Category { category, filter } => category::page(app, *category, *filter, cx),
         PushedPage::AppDetails {
             app_id,
             selected_origin,

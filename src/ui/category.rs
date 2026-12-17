@@ -11,8 +11,9 @@ use crate::{
 
 const CATEGORY_MAX_WIDTH: f32 = 1040.0;
 
-pub fn page(app: &Agora, category: Category, filter: SourceFilter) -> Page<Message> {
+pub fn page(app: &Agora, category: Category, filter: SourceFilter, cx: &Context) -> Page<Message> {
     let preferred = SourceKind::from(app.prefs.preferred_source);
+    let side_margin = if cx.narrow() { 16.0 } else { 24.0 };
     let entries: Rc<Vec<_>> = Rc::new(
         app.apps_in_category(category, filter)
             .into_iter()
@@ -30,14 +31,13 @@ pub fn page(app: &Agora, category: Category, filter: SourceFilter) -> Page<Messa
             app_card(&entries[index], preferred)
         })
         .fit_columns(1, 3)
-        .spacing(12.0);
-        overlay![
-            grid_view
-                .clamp(CATEGORY_MAX_WIDTH, CATEGORY_MAX_WIDTH)
-                .margin(Insets::xy(24.0, 16.0))
-        ]
-        .align(Align::Center, Align::Start)
-        .into()
+        .spacing(12.0)
+        .expand_width();
+        grid_view
+            .align(Align::Fill, Align::Start)
+            .clamp(CATEGORY_MAX_WIDTH, CATEGORY_MAX_WIDTH)
+            .margin(Insets::xy(side_margin, 16.0))
+            .into()
     };
 
     let mut page = Page::scrolled(content)

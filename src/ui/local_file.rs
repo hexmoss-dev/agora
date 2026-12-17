@@ -9,8 +9,35 @@ use crate::{
 };
 
 pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -> Page<Message> {
-    let mut page_sections: Vec<View<Message>> = Vec::new();
+    let is_flatpak = matches!(
+        info.kind,
+        LocalFileKind::FlatpakRef | LocalFileKind::FlatpakRepo | LocalFileKind::FlatpakBundle
+    );
+    let native_blocked = !is_flatpak && !app.native_availability.is_available();
 
+    let mut page_sections: Vec<View<Message>> = vec![header_view(info)];
+    if !info.signed {
+        page_sections.push(callout_box(
+            Some(paint::WARNING),
+            label(tr!("local-unsigned-warning")).wrap(),
+        ));
+    }
+    page_sections.push(details_section(info, is_flatpak, flatpak_scope));
+    page_sections.push(install_action_view(
+        info,
+        native_blocked,
+        app.jobs.is_empty(),
+    ));
+
+    Page::scrolled(sections(page_sections).margin(Insets {
+        top: 12.0,
+        ..Insets::default()
+    }))
+    .key(("local", info.path.display().to_string()))
+    .title(info.name.clone())
+}
+
+fn header_view(info: &LocalPackageInfo) -> View<Message> {
     let kind_text = match info.kind {
         LocalFileKind::FlatpakRef => tr!("local-kind-flatpakref"),
         LocalFileKind::FlatpakRepo => tr!("local-kind-flatpakrepo"),
@@ -18,56 +45,52 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
         LocalFileKind::Rpm => tr!("local-kind-rpm"),
         LocalFileKind::Deb => tr!("local-kind-deb"),
     };
-
-    let header = row![
+    row![
         icon("package-x-generic-symbolic", 48.0).color(paint::ACCENT_TEXT),
         col![
-            label(info.name.clone()).font(Font::TITLE).wrap_words(),
+            label(info.name.clone())
+                .font(Font::TITLE)
+                .wrap_words()
+                .align(Align::Start, Align::Start),
             label(kind_text)
                 .font(Font::SMALL)
-                .color(Paint::Foreground(DIM)),
-            ..info
-                .summary
-                .as_ref()
-                .map(|summary| label(summary.clone()).wrap()),
+                .color(Paint::Foreground(DIM))
+                .align(Align::Start, Align::Start),
+            ..info.summary.as_ref().map(|summary| label(summary.clone())
+                .wrap()
+                .align(Align::Start, Align::Start)),
         ]
         .spacing(4.0)
+        .align(Align::Fill, Align::Center)
         .expand_width(),
     ]
     .spacing(16.0)
-    .align(Align::Fill, Align::Center);
-    page_sections.push(header.into());
+    .align(Align::Fill, Align::Center)
+    .into()
+}
 
-    if !info.signed {
-        page_sections.push(callout_box(
-            Some(paint::WARNING),
-            label(tr!("local-unsigned-warning")).wrap(),
-        ));
-    }
-
-    let is_flatpak = matches!(
-        info.kind,
-        LocalFileKind::FlatpakRef | LocalFileKind::FlatpakRepo | LocalFileKind::FlatpakBundle
-    );
-    let native_blocked = !is_flatpak && !app.native_availability.is_available();
-
-    let mut detail_rows: Vec<View<Message>> = vec![
+fn details_section(
+    info: &LocalPackageInfo,
+    is_flatpak: bool,
+    flatpak_scope: FlatpakScope,
+) -> View<Message> {
+    let mut rows: Vec<View<Message>> = vec![
         list_row(tr!("local-file-path"))
             .subtitle(info.path.display().to_string())
             .into(),
-        list_row(tr!("detail-download-size"))
+        list_row(tr!("local-file-size"))
             .suffix(label(format_bytes(info.size_bytes)).color(Paint::Foreground(DIM)))
             .into(),
     ];
     if let Some(version) = &info.version {
-        detail_rows.push(
+        rows.push(
             list_row(tr!("detail-version"))
                 .suffix(label(version.clone()).color(Paint::Foreground(DIM)))
                 .into(),
         );
     }
     if let Some(remote_url) = &info.remote_url {
-        detail_rows.push(
+        rows.push(
             list_row(tr!("local-remote-url"))
                 .subtitle(remote_url.clone())
                 .into(),
@@ -75,9 +98,9 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
     }
     if is_flatpak {
         let selected = usize::from(flatpak_scope == FlatpakScope::System);
-        detail_rows.push(
+        rows.push(
             combo_row(
-                tr!("pref-flatpak-scope"),
+                tr!("flatpak-install-scope"),
                 [tr!("scope-user"), tr!("scope-system")],
                 selected,
                 |idx| {
@@ -91,8 +114,10 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
             .into(),
         );
     }
-    page_sections.push(section(tr!("details-information")).rows(detail_rows).into());
+    section(tr!("details-information")).rows(rows).into()
+}
 
+fn install_action_view(info: &LocalPackageInfo, native_blocked: bool, idle: bool) -> View<Message> {
     let primary_label = if info.kind == LocalFileKind::FlatpakRepo {
         tr!("action-add-source")
     } else {
@@ -101,16 +126,14 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
     let install_btn = button(primary_label)
         .large()
         .suggested()
-        .enabled(!native_blocked && app.jobs.is_empty())
-        .on_press(Message::InstallLocalFile);
+        .enabled(!native_blocked && idle)
+        .on_press(Message::InstallLocalFile)
+        .align(Align::Start, Align::Center);
     let reason = native_blocked.then(|| {
         label(tr!("local-native-unavailable"))
             .font(Font::SMALL)
             .color(Paint::Foreground(DIM))
+            .align(Align::Start, Align::Start)
     });
-    page_sections.push(col![install_btn, ..reason].spacing(8.0).into());
-
-    Page::scrolled(sections(page_sections))
-        .key(("local", info.path.display().to_string()))
-        .title(info.name.clone())
+    col![install_btn, ..reason].spacing(8.0).into()
 }

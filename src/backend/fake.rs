@@ -552,6 +552,9 @@ impl FakeState {
 }
 
 fn inspect_fake_local_file(path: &Path) -> Result<LocalPackageInfo, BackendError> {
+    if path.is_file() {
+        return crate::backend::local::inspect_local_file(path);
+    }
     let name = path
         .file_stem()
         .and_then(|stem| stem.to_str())

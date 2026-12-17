@@ -187,7 +187,9 @@ local-kind-rpm = Системний пакунок RPM
 local-kind-deb = Системний пакунок Debian
 local-unsigned-warning = Цей пакунок не підписаний довіреним джерелом. Встановлюйте його лише якщо довіряєте походженню.
 local-file-path = Файл
+local-file-size = Розмір файлу
 local-remote-url = URL сховища
+flatpak-install-scope = Область встановлення
 local-native-unavailable = Встановлення системних пакунків недоступне на цій системі
 
 dialog-software-sources = Джерела програм

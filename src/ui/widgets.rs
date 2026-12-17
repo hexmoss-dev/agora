@@ -131,9 +131,9 @@ pub fn category_tile(category: Category, count: usize) -> View<Message> {
         .spacing(2.0)
         .expand_width(),
     ]
-    .spacing(12.0)
+    .spacing(10.0)
     .align(Align::Fill, Align::Center)
-    .margin(Insets::xy(14.0, 12.0));
+    .margin(Insets::xy(12.0, 11.0));
 
     overlay![content]
         .min_size(0.0, 56.0)

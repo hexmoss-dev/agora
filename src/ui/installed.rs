@@ -53,7 +53,12 @@ pub fn view(app: &Agora) -> View<Message> {
         page_sections.push(runtimes_section(app));
     }
 
-    sections(page_sections).into()
+    sections(page_sections)
+        .margin(Insets {
+            top: 12.0,
+            ..Insets::default()
+        })
+        .into()
 }
 
 fn matches_installed_filter(entry: &AppEntry, filter: SourceFilter) -> bool {

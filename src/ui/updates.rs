@@ -46,7 +46,12 @@ pub fn view(app: &Agora) -> View<Message> {
         page_sections.push(system_updates_group(app, &system_updates));
     }
 
-    sections(page_sections).into()
+    sections(page_sections)
+        .margin(Insets {
+            top: 12.0,
+            ..Insets::default()
+        })
+        .into()
 }
 
 fn up_to_date_view(app: &Agora) -> View<Message> {
@@ -135,6 +140,7 @@ fn app_update_row(app: &Agora, update: &PendingUpdate) -> View<Message> {
             .margin(Insets::xy(14.0, 10.0));
         return col![
             row_view,
+            empty().min_size(0.0, 1.0).background(paint::LIST_SEPARATOR),
             expander_row(tr!("details-whats-new"), [note_view]),
         ]
         .into();

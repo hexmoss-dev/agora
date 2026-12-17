@@ -179,7 +179,9 @@ local-kind-rpm = RPM System Package
 local-kind-deb = Debian System Package
 local-unsigned-warning = This package is not signed by a trusted software source. Install it only if you trust where it came from.
 local-file-path = File
+local-file-size = File Size
 local-remote-url = Repository URL
+flatpak-install-scope = Installation Scope
 local-native-unavailable = Native package installation is unavailable on this system
 
 dialog-software-sources = Software Sources

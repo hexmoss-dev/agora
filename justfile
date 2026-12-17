@@ -74,8 +74,8 @@ uninstall:
     rm -f "{{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg" "{{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg"
     rm -f "{{userunitdir}}/agora-updates.service" "{{userunitdir}}/agora-updates.timer"
     for file in {{translations}}; do rm -f "{{datadir}}/$file"; done
-    update-desktop-database -q "{{datadir}}/applications" || true
-    gtk4-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || gtk-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || true
+    [ -n "{{destdir}}" ] || update-desktop-database -q "{{datadir}}/applications" || true
+    [ -n "{{destdir}}" ] || gtk4-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || gtk-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || true
 
 # Remove build artifacts.
 clean:

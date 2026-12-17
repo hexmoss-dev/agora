@@ -72,7 +72,12 @@ pub fn view(app: &Agora) -> View<Message> {
         );
     }
 
-    sections(page_sections).into()
+    sections(page_sections)
+        .margin(Insets {
+            top: 8.0,
+            ..Insets::default()
+        })
+        .into()
 }
 
 fn system_package_row(app: &Agora, pkg: &SystemPackage) -> View<Message> {

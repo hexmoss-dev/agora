@@ -42,11 +42,13 @@ pub fn page(
             entry.description_markup.clone(),
             build_description_rich_text,
         );
-        page_sections.push(
-            col![label(tr!("details-description")).font(Font::HEADING), rich,]
-                .spacing(8.0)
-                .into(),
+        let desc_section = section(tr!("details-description")).content(
+            overlay![rich.margin(Insets::all(14.0))]
+                .radius(14.0)
+                .background(paint::LIST)
+                .border(1.0, paint::CARD_RIM),
         );
+        page_sections.push(desc_section.into());
     }
 
     if let Some(origin) = active_origin {
@@ -59,9 +61,12 @@ pub fn page(
         page_sections.push(releases_section(entry));
     }
 
-    Page::scrolled(sections(page_sections))
-        .key(("details", entry.id.as_str().to_owned()))
-        .title(entry.name.clone())
+    Page::scrolled(sections(page_sections).margin(Insets {
+        top: 12.0,
+        ..Insets::default()
+    }))
+    .key(("details", entry.id.as_str().to_owned()))
+    .title(entry.name.clone())
 }
 
 fn header_block(
@@ -85,13 +90,18 @@ fn header_block(
     });
 
     let heading_col = col![
-        label(entry.name.clone()).font(Font::TITLE).wrap_words(),
+        label(entry.name.clone())
+            .font(Font::TITLE)
+            .wrap_words()
+            .align(Align::Start, Align::Start),
         ..dev_row,
         label(entry.summary.clone())
             .color(Paint::Foreground(DIM))
-            .wrap(),
+            .wrap()
+            .align(Align::Start, Align::Start),
     ]
     .spacing(4.0)
+    .align(Align::Fill, Align::Center)
     .expand_width();
 
     let top = row![app_icon_view(&entry.icon, 64.0), heading_col]

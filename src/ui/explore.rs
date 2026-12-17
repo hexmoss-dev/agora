@@ -32,7 +32,7 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         blocks.push(
             col![
                 section_heading(tr!("explore-featured")),
-                wrap_box(featured).item_width(280.0, 360.0).spacing(12.0),
+                wrap_box(featured).item_width(280.0, 326.0).spacing(12.0),
             ]
             .spacing(10.0)
             .into(),
@@ -48,7 +48,7 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         blocks.push(
             col![
                 section_heading(tr!("explore-categories")),
-                wrap_box(categories).item_width(175.0, 240.0).spacing(10.0),
+                wrap_box(categories).item_width(172.0, 260.0).spacing(10.0),
             ]
             .spacing(10.0)
             .into(),
@@ -66,26 +66,24 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         blocks.push(
             col![
                 section_heading(tr!("explore-more")),
-                wrap_box(more_apps).item_width(280.0, 360.0).spacing(12.0),
+                wrap_box(more_apps).item_width(280.0, 326.0).spacing(12.0),
             ]
             .spacing(10.0)
             .into(),
         );
     }
 
-    overlay![
-        column(blocks)
-            .spacing(28.0)
-            .clamp(EXPLORE_MAX_WIDTH, EXPLORE_MAX_WIDTH)
-            .margin(Insets {
-                top: 12.0,
-                right: side_margin,
-                bottom: 28.0,
-                left: side_margin,
-            })
-    ]
-    .align(Align::Center, Align::Start)
-    .into()
+    column(blocks)
+        .spacing(28.0)
+        .align(Align::Fill, Align::Start)
+        .clamp(EXPLORE_MAX_WIDTH, EXPLORE_MAX_WIDTH)
+        .margin(Insets {
+            top: 12.0,
+            right: side_margin,
+            bottom: 28.0,
+            left: side_margin,
+        })
+        .into()
 }
 
 fn section_heading(title: String) -> View<Message> {

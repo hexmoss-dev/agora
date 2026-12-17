@@ -100,7 +100,7 @@ pub fn add_remote_dialog(
         ),
         url_row,
         combo_row(
-            tr!("pref-flatpak-scope"),
+            tr!("flatpak-install-scope"),
             [tr!("scope-user"), tr!("scope-system")],
             selected_scope,
             |idx| Message::AddRemoteScope(if idx == 1 {
@@ -125,7 +125,7 @@ pub fn add_remote_dialog(
     });
 
     form_dialog(tr!("dialog-add-remote"), content)
-        .width(460.0)
+        .width(520.0)
         .cancel(tr!("action-cancel"), Message::OpenSources)
         .confirm(
             tr!("action-add"),
