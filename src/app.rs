@@ -160,7 +160,6 @@ pub enum Message {
     SetSkipMetered(bool),
     SetNativeOfflineUpdates(bool),
     OpenExternalUrl(String),
-    DismissAvailabilityBanner,
     DismissErrorBanner,
     CloseModal,
 }
@@ -193,7 +192,6 @@ pub struct Agora {
     pub(crate) jobs: HashMap<u64, ActiveJob>,
     pub(crate) native_availability: BackendAvailability,
     pub(crate) flatpak_availability: BackendAvailability,
-    pub(crate) availability_banner_dismissed: bool,
     pub(crate) offline_state: OfflineUpdateState,
     pub(crate) network_online: bool,
     pub(crate) last_checked_epoch: Option<i64>,
@@ -239,7 +237,6 @@ impl Agora {
             jobs: HashMap::new(),
             native_availability: BackendAvailability::Available,
             flatpak_availability: BackendAvailability::Available,
-            availability_banner_dismissed: false,
             offline_state: OfflineUpdateState::None,
             network_online: true,
             last_checked_epoch: None,
@@ -380,6 +377,7 @@ impl Agora {
         self.repos = snapshot.repos;
         self.native_availability = snapshot.native_availability;
         self.flatpak_availability = snapshot.flatpak_availability;
+        self.notify_backend_availability_once();
         self.offline_state = snapshot.offline_state;
         self.network_online = snapshot.network_online;
         self.last_checked_epoch = snapshot.last_checked_epoch;
@@ -454,6 +452,13 @@ impl Agora {
             } => {
                 self.apply_cached_media(&app_id, screenshot_index, full_resolution, path);
             }
+            BackendEvent::MediaFailed {
+                app_id,
+                screenshot_index,
+                ..
+            } => {
+                self.mark_media_failed(&app_id, screenshot_index);
+            }
             BackendEvent::OfflineRebootResult(Ok(())) => {
                 self.modal = ActiveModal::None;
                 self.sender.toast(tr!("toast-restarting-for-updates"));
@@ -468,6 +473,43 @@ impl Agora {
         }
     }
 
+    fn notify_backend_availability_once(&mut self) {
+        let native_missing = !self.native_availability.is_available();
+        let flatpak_missing = !self.flatpak_availability.is_available();
+        let mut seen_native = self.prefs.seen_native_unavailable;
+        let mut seen_flatpak = self.prefs.seen_flatpak_unavailable;
+
+        if !native_missing {
+            seen_native = false;
+        }
+        if !flatpak_missing {
+            seen_flatpak = false;
+        }
+
+        if native_missing && flatpak_missing {
+            if !(seen_native && seen_flatpak) {
+                self.sender.toast(tr!("banner-no-backends"));
+                seen_native = true;
+                seen_flatpak = true;
+            }
+        } else if native_missing && !seen_native {
+            self.sender.toast(tr!("banner-native-unavailable"));
+            seen_native = true;
+        } else if flatpak_missing && !seen_flatpak {
+            self.sender.toast(tr!("banner-flatpak-unavailable"));
+            seen_flatpak = true;
+        }
+
+        if seen_native != self.prefs.seen_native_unavailable
+            || seen_flatpak != self.prefs.seen_flatpak_unavailable
+        {
+            self.change_prefs(move |prefs| {
+                prefs.seen_native_unavailable = seen_native;
+                prefs.seen_flatpak_unavailable = seen_flatpak;
+            });
+        }
+    }
+
     fn apply_cached_media(
         &mut self,
         app_id: &AppId,
@@ -475,13 +517,17 @@ impl Agora {
         full_resolution: bool,
         path: PathBuf,
     ) {
-        let Some(app) = self.apps.iter_mut().find(|entry| entry.id == *app_id) else {
+        let Some(&app_index) = self.apps_by_id.get(app_id) else {
+            return;
+        };
+        let Some(app) = self.apps.get_mut(app_index) else {
             return;
         };
         match screenshot_index {
             None => app.icon = crate::model::IconSource::LocalFile(path),
             Some(index) => {
                 if let Some(shot) = app.screenshots.get_mut(index) {
+                    shot.load_failed = false;
                     if full_resolution {
                         shot.cached_full = Some(path);
                     } else {
@@ -489,6 +535,19 @@ impl Agora {
                     }
                 }
             }
+        }
+    }
+
+    fn mark_media_failed(&mut self, app_id: &AppId, screenshot_index: Option<usize>) {
+        let Some(&app_index) = self.apps_by_id.get(app_id) else {
+            return;
+        };
+        if let Some(index) = screenshot_index
+            && let Some(app) = self.apps.get_mut(app_index)
+            && let Some(shot) = app.screenshots.get_mut(index)
+            && shot.display_path().is_none()
+        {
+            shot.load_failed = true;
         }
     }
 
@@ -505,10 +564,10 @@ impl Agora {
         self.error_banner = Some(message);
     }
 
-    fn open_app(&mut self, app_id: AppId) {
+    fn open_app(&mut self, app_id: &AppId) {
         let preferred = SourceKind::from(self.prefs.preferred_source);
         let (selected_origin, screenshot_count, needs_remote_icon) =
-            self.app_by_id(&app_id).map_or((None, 0, false), |entry| {
+            self.app_by_id(app_id).map_or((None, 0, false), |entry| {
                 (
                     entry
                         .default_origin(preferred)
@@ -529,10 +588,10 @@ impl Agora {
                 full_resolution: false,
             });
         }
-        if screenshot_count > 0 {
+        for index in 0..screenshot_count.min(2) {
             self.backend.send(BackendCommand::FetchMedia {
-                app_id,
-                screenshot_index: Some(0),
+                app_id: app_id.clone(),
+                screenshot_index: Some(index),
                 full_resolution: false,
             });
         }
@@ -561,7 +620,7 @@ impl Agora {
             })
             .map(|entry| entry.id.clone());
         if let Some(app_id) = found {
-            self.open_app(app_id);
+            self.open_app(&app_id);
         } else {
             self.sender
                 .toast(tr!("toast-app-not-found", id = target.as_str()));
@@ -654,7 +713,7 @@ impl Agora {
                 None
             }
             Message::OpenApp(app_id) => {
-                self.open_app(app_id);
+                self.open_app(&app_id);
                 None
             }
             Message::OpenAppUri(uri) => {
@@ -693,11 +752,22 @@ impl Agora {
                 }) = self.stack.last_mut()
                 {
                     *screenshot_index = index;
+                    let id = app_id.clone();
+                    let total = self
+                        .app_by_id(&id)
+                        .map_or(0, |entry| entry.screenshots.len());
                     self.backend.send(BackendCommand::FetchMedia {
-                        app_id: app_id.clone(),
+                        app_id: id.clone(),
                         screenshot_index: Some(index),
                         full_resolution: false,
                     });
+                    if index + 1 < total {
+                        self.backend.send(BackendCommand::FetchMedia {
+                            app_id: id,
+                            screenshot_index: Some(index + 1),
+                            full_resolution: false,
+                        });
+                    }
                 }
                 None
             }
@@ -1014,7 +1084,6 @@ impl Agora {
                     self.sender.toast(tr!("toast-invalid-link"));
                 }
             }
-            Message::DismissAvailabilityBanner => self.availability_banner_dismissed = true,
             Message::DismissErrorBanner => self.error_banner = None,
             Message::CloseModal => self.modal = ActiveModal::None,
             _ => {}

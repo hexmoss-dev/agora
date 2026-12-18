@@ -36,7 +36,7 @@ pub fn source_kind_label(kind: SourceKind) -> String {
 
 pub fn app_icon_view(source: &IconSource, size: f32) -> View<Message> {
     match source {
-        IconSource::LocalFile(path) => picture(path.clone())
+        IconSource::LocalFile(path) => fitted_picture(path.clone())
             .min_size(size, size)
             .max_width(size)
             .max_height(size)
@@ -55,16 +55,18 @@ pub fn app_icon_view(source: &IconSource, size: f32) -> View<Message> {
     }
 }
 
-pub fn app_card(entry: &AppEntry, preferred: SourceKind) -> View<Message> {
+pub fn app_card(entry: &AppEntry, preferred: SourceKind, show_source_badge: bool) -> View<Message> {
     let status_badge = if entry.is_installed() {
         Some(badge(tr!("badge-installed"), BadgeKind::Success))
-    } else {
+    } else if show_source_badge {
         entry.default_origin(preferred).map(|origin| {
             badge(
                 source_kind_label(origin.key.source_kind()),
                 BadgeKind::Neutral,
             )
         })
+    } else {
+        None
     };
 
     let header = row![
@@ -97,7 +99,7 @@ pub fn app_card(entry: &AppEntry, preferred: SourceKind) -> View<Message> {
         .margin(Insets::all(14.0));
 
     overlay![content]
-        .min_size(0.0, 84.0)
+        .min_size(0.0, 90.0)
         .radius(CARD_RADIUS)
         .background(paint::LIST)
         .border(1.0, paint::CARD_RIM)

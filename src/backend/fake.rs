@@ -181,8 +181,49 @@ impl FakeState {
                     .await;
             }
             BackendCommand::InstallLocalFile { info, .. } => self.run_install_local(info, tx).await,
-            BackendCommand::FetchMedia { .. } | BackendCommand::SyncUpdateTimer { .. } => {}
+            BackendCommand::FetchMedia {
+                app_id,
+                screenshot_index,
+                full_resolution,
+            } => {
+                self.fetch_fake_media(app_id, screenshot_index, full_resolution, tx)
+                    .await;
+            }
+            BackendCommand::SyncUpdateTimer { .. } => {}
         }
+    }
+
+    async fn fetch_fake_media(
+        &self,
+        app_id: AppId,
+        screenshot_index: Option<usize>,
+        full_resolution: bool,
+        tx: &async_channel::Sender<BackendEvent>,
+    ) {
+        let cached = self
+            .apps
+            .iter()
+            .find(|entry| entry.id == app_id)
+            .and_then(|entry| screenshot_index.and_then(|idx| entry.screenshots.get(idx)))
+            .and_then(|shot| {
+                shot.cached_full
+                    .clone()
+                    .or_else(|| shot.cached_thumbnail.clone())
+            });
+        let event = match cached {
+            Some(path) => BackendEvent::MediaCached {
+                app_id,
+                screenshot_index,
+                full_resolution,
+                path,
+            },
+            None => BackendEvent::MediaFailed {
+                app_id,
+                screenshot_index,
+                full_resolution,
+            },
+        };
+        let _ = tx.send(event).await;
     }
 
     async fn send_snapshot(&self, tx: &async_channel::Sender<BackendEvent>) {
@@ -689,6 +730,7 @@ fn sample_blender(native_available: bool, flatpak_available: bool) -> Option<App
             cached_thumbnail: None,
             cached_full: None,
             is_default: true,
+            load_failed: false,
         }],
         releases: vec![ReleaseNote {
             version: "4.3.2".to_owned(),

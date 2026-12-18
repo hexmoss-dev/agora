@@ -155,6 +155,7 @@ details-permissions = Permissions
 details-information = Details
 details-whats-new = What's New
 details-open-screenshot = View Screenshot
+details-screenshot-unavailable = Screenshot unavailable
 install-disabled-offline = Connect to the internet to install software
 
 permissions-unsandboxed-title = Unsandboxed

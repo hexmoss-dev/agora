@@ -163,6 +163,7 @@ details-permissions = Дозволи
 details-information = Подробиці
 details-whats-new = Що нового
 details-open-screenshot = Переглянути знімок екрана
+details-screenshot-unavailable = Знімок екрана недоступний
 install-disabled-offline = Під’єднайтеся до інтернету для встановлення програм
 
 permissions-unsandboxed-title = Без пісочниці

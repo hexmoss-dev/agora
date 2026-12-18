@@ -13,6 +13,7 @@ const CATEGORY_MAX_WIDTH: f32 = 1040.0;
 
 pub fn page(app: &Agora, category: Category, filter: SourceFilter, cx: &Context) -> Page<Message> {
     let preferred = SourceKind::from(app.prefs.preferred_source);
+    let show_source_badge = app.has_multiple_sources();
     let side_margin = if cx.narrow() { 16.0 } else { 24.0 };
     let entries: Rc<Vec<_>> = Rc::new(
         app.apps_in_category(category, filter)
@@ -27,8 +28,8 @@ pub fn page(app: &Agora, category: Category, filter: SourceFilter, cx: &Context)
             .into()
     } else {
         let count = entries.len();
-        let grid_view = lazy_grid(3, count, (280.0, 92.0), move |index| {
-            app_card(&entries[index], preferred)
+        let grid_view = lazy_grid(3, count, (280.0, 96.0), move |index| {
+            app_card(&entries[index], preferred, show_source_badge)
         })
         .fit_columns(1, 3)
         .spacing(12.0)

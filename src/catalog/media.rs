@@ -48,22 +48,19 @@ impl MediaCache {
         Self { root }
     }
 
-    pub fn cached_path(&self, raw_url: &str) -> Option<PathBuf> {
-        let url = validate_media_url(raw_url).ok()?;
-        let path = self.target_path(&url);
-        path.is_file().then_some(path)
-    }
-
     pub fn fetch(&self, raw_url: &str, max_bytes: u64) -> Result<PathBuf, MediaError> {
         let url = validate_media_url(raw_url)?;
-        let target = self.target_path(&url);
-        if target.is_file() {
-            touch_mtime(&target);
-            return Ok(target);
+        if let Some(existing) = self.cached_path(url.as_str()) {
+            touch_mtime(&existing);
+            return Ok(existing);
         }
 
         fs::create_dir_all(&self.root)?;
         let bytes = download_https_bounded(url.as_str(), max_bytes)?;
+        if bytes.is_empty() {
+            return Err(MediaError::Http("empty response body".to_owned()));
+        }
+        let target = self.target_path_with_bytes(&url, &bytes);
 
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
         tmp.write_all(&bytes)?;
@@ -77,11 +74,29 @@ impl MediaCache {
         Ok(target)
     }
 
-    fn target_path(&self, url: &Url) -> PathBuf {
-        let mut hasher = Sha256::new();
-        hasher.update(url.as_str().as_bytes());
-        let digest = hex::encode(hasher.finalize());
-        let ext = safe_extension(url.path());
+    pub fn cached_path(&self, raw_url: &str) -> Option<PathBuf> {
+        let url = validate_media_url(raw_url).ok()?;
+        let direct = self.target_path(&url, safe_extension(url.path()));
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let digest = url_digest(&url);
+        for ext in ["png", "jpg", "webp", "gif", "avif", "svg"] {
+            let candidate = self.root.join(format!("{digest}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn target_path_with_bytes(&self, url: &Url, bytes: &[u8]) -> PathBuf {
+        let ext = sniff_image_extension(bytes).unwrap_or_else(|| safe_extension(url.path()));
+        self.target_path(url, ext)
+    }
+
+    fn target_path(&self, url: &Url, ext: &str) -> PathBuf {
+        let digest = url_digest(url);
         self.root.join(format!("{digest}.{ext}"))
     }
 }
@@ -124,6 +139,7 @@ pub fn download_https_bounded(raw_url: &str, max_bytes: u64) -> Result<Vec<u8>, 
     for _ in 0..=MAX_REDIRECTS {
         let response = agent
             .get(current.as_str())
+            .header("User-Agent", concat!("Agora/", env!("CARGO_PKG_VERSION")))
             .call()
             .map_err(|err| MediaError::Http(err.to_string()))?;
         let status = response.status().as_u16();
@@ -138,6 +154,19 @@ pub fn download_https_bounded(raw_url: &str, max_bytes: u64) -> Result<Vec<u8>, 
         }
         if !(200..300).contains(&status) {
             return Err(MediaError::Http(format!("HTTP {status}")));
+        }
+        if let Some(content_type) = response
+            .headers()
+            .get("content-type")
+            .and_then(|val| val.to_str().ok())
+            && content_type
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("text/html")
+        {
+            return Err(MediaError::Http(format!(
+                "unexpected content-type {content_type}"
+            )));
         }
 
         let mut body = response.into_body();
@@ -185,6 +214,28 @@ fn is_private_v6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || (segments[0] & 0xfe00) == 0xfc00
         || (segments[0] & 0xffc0) == 0xfe80
+}
+
+fn url_digest(url: &Url) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_str().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && &bytes[8..12] == b"avif" {
+        Some("avif")
+    } else {
+        None
+    }
 }
 
 fn safe_extension(path: &str) -> &'static str {

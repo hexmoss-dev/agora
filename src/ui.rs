@@ -14,7 +14,7 @@ use meridian_toolkit::prelude::*;
 use crate::{
     app::{ActiveModal, Agora, Message, PushedPage, RootTab},
     format::updates_tab_label,
-    model::{BackendAvailability, OfflineUpdateState},
+    model::OfflineUpdateState,
     tr,
 };
 
@@ -194,29 +194,6 @@ fn build_pinned_bars(app: &Agora) -> Option<View<Message>> {
             );
         }
         OfflineUpdateState::None => {}
-    }
-
-    if !app.availability_banner_dismissed {
-        let notice = match (&app.native_availability, &app.flatpak_availability) {
-            (BackendAvailability::Unavailable(_), BackendAvailability::Unavailable(_)) => {
-                Some(tr!("banner-no-backends"))
-            }
-            (BackendAvailability::Unavailable(_), BackendAvailability::Available) => {
-                Some(tr!("banner-native-unavailable"))
-            }
-            (BackendAvailability::Available, BackendAvailability::Unavailable(_)) => {
-                Some(tr!("banner-flatpak-unavailable"))
-            }
-            (BackendAvailability::Available, BackendAvailability::Available) => None,
-        };
-        if let Some(text) = notice {
-            bars.push(
-                banner(text)
-                    .on_dismiss(Message::DismissAvailabilityBanner)
-                    .margin(Insets::xy(16.0, 4.0))
-                    .into(),
-            );
-        }
     }
 
     if bars.is_empty() {

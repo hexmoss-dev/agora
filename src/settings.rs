@@ -91,6 +91,10 @@ pub struct AgoraPreferences {
     pub skip_metered_connections: bool,
     /// Download native system updates and apply them offline on restart.
     pub native_offline_updates: bool,
+    /// One-time notice shown when `PackageKit` is absent on this system.
+    pub seen_native_unavailable: bool,
+    /// One-time notice shown when Flatpak is absent on this system.
+    pub seen_flatpak_unavailable: bool,
 }
 
 impl Default for AgoraPreferences {
@@ -103,6 +107,8 @@ impl Default for AgoraPreferences {
             check_interval: CheckInterval::Daily,
             skip_metered_connections: true,
             native_offline_updates: true,
+            seen_native_unavailable: false,
+            seen_flatpak_unavailable: false,
         }
     }
 }

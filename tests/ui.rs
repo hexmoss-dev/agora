@@ -238,7 +238,7 @@ fn degrades_cleanly_to_native_only_when_flatpak_is_unavailable() {
         ),
         ..FakeConfig::default()
     };
-    let (mut driver, _dir) = start_driver(config);
+    let (mut driver, dir) = start_driver(config.clone());
     assert!(driver.shows("Flatpak is unavailable on this system; showing system packages only"));
     assert!(driver.shows("Caret"));
     assert!(driver.shows("Blender"));
@@ -258,6 +258,15 @@ fn degrades_cleanly_to_native_only_when_flatpak_is_unavailable() {
         d.with(|app| app.stack_depth() == 1)
     });
     assert!(driver.shows("Flatpak is unavailable on this system"));
+
+    // A second launch with the same persisted settings must not repeat the notice.
+    let settings = Settings::in_folder(dir.path());
+    let mut second = AppDriver::with_size(1040.0, 720.0, move |sender| {
+        let backend = spawn_fake_backend(config);
+        Agora::new(sender, None, backend, settings)
+    });
+    second.run_until("second catalog loads", |d| d.with(|app| !app.is_loading()));
+    assert!(!second.shows("Flatpak is unavailable on this system; showing system packages only"));
 }
 
 #[test]

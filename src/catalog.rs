@@ -11,6 +11,7 @@ use crate::model::{
 #[derive(Debug, Clone)]
 pub struct AppStreamRecord {
     pub id: AppId,
+    pub aliases: Vec<AppId>,
     pub name: String,
     pub summary: String,
     pub description_markup: String,
@@ -74,8 +75,8 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
         .iter()
         .map(|item| ((item.scope, item.ref_name.as_str()), item))
         .collect();
-    let mut by_id: HashMap<AppId, AppEntry> = HashMap::new();
 
+    let mut usable: Vec<(AppStreamRecord, Vec<OriginInfo>)> = Vec::with_capacity(records.len());
     for record in records {
         let origins = build_origins_for_record(
             &record,
@@ -84,20 +85,149 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
             native_available,
             flatpak_available,
         );
-        if origins.is_empty() {
-            continue;
+        if !origins.is_empty() {
+            usable.push((record, origins));
         }
-        merge_record_into(&mut by_id, record, origins);
+    }
+
+    let groups = group_duplicate_records(&usable);
+    let mut by_key: HashMap<String, AppEntry> = HashMap::with_capacity(groups.len());
+    let mut alias_index: HashMap<String, String> = HashMap::new();
+    let mut slots: Vec<Option<(AppStreamRecord, Vec<OriginInfo>)>> =
+        usable.into_iter().map(Some).collect();
+
+    for mut indices in groups {
+        indices.sort_by_key(|&idx| {
+            let rank = slots[idx]
+                .as_ref()
+                .map_or((0, 0, 0, 0), |(record, _)| record_canonical_rank(record));
+            std::cmp::Reverse(rank)
+        });
+        let mut iter = indices.into_iter().filter_map(|idx| slots[idx].take());
+        let Some((first_record, first_origins)) = iter.next() else {
+            continue;
+        };
+        let canonical_key = first_record.id.as_str().to_ascii_lowercase();
+        let mut entry = record_to_entry(first_record.clone(), first_origins);
+        register_aliases(&first_record, &canonical_key, &mut alias_index);
+        for (record, origins) in iter {
+            register_aliases(&record, &canonical_key, &mut alias_index);
+            merge_into_entry(&mut entry, record, origins);
+        }
+        by_key.insert(canonical_key, entry);
     }
 
     if flatpak_available {
-        append_orphan_installed_flatpaks(&mut by_id, flatpak_installed);
+        append_orphan_installed_flatpaks(&mut by_key, &alias_index, flatpak_installed);
     }
 
-    let mut entries: Vec<AppEntry> = by_id.into_values().collect();
+    let mut entries: Vec<AppEntry> = by_key.into_values().collect();
     mark_featured(&mut entries);
     entries.sort_by_key(|entry| entry.name.to_lowercase());
     entries
+}
+
+struct DisjointSet {
+    parent: Vec<usize>,
+}
+
+impl DisjointSet {
+    fn new(len: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            let next = self.parent[x];
+            self.parent[x] = self.parent[next];
+            x = next;
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+}
+
+fn group_duplicate_records(items: &[(AppStreamRecord, Vec<OriginInfo>)]) -> Vec<Vec<usize>> {
+    let mut dsu = DisjointSet::new(items.len());
+    let mut key_owner: HashMap<String, usize> = HashMap::with_capacity(items.len() * 2);
+
+    let mut link = |dsu: &mut DisjointSet, key: String, idx: usize| {
+        if let Some(&prev) = key_owner.get(&key) {
+            dsu.union(prev, idx);
+        } else {
+            key_owner.insert(key, idx);
+        }
+    };
+
+    for (idx, (record, _)) in items.iter().enumerate() {
+        link(
+            &mut dsu,
+            format!("id:{}", record.id.as_str().to_ascii_lowercase()),
+            idx,
+        );
+        for alias in &record.aliases {
+            link(
+                &mut dsu,
+                format!("id:{}", alias.as_str().to_ascii_lowercase()),
+                idx,
+            );
+        }
+        if let Some(bundle) = &record.flatpak_bundle {
+            link(
+                &mut dsu,
+                format!("fp:{}", bundle.ref_name.to_ascii_lowercase()),
+                idx,
+            );
+        }
+        if let Some(pkg) = record.native_pkgnames.first() {
+            let name_key = record.name.trim().to_ascii_lowercase();
+            link(&mut dsu, format!("pkg:{pkg}\0{name_key}"), idx);
+        }
+    }
+
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for idx in 0..items.len() {
+        let root = dsu.find(idx);
+        groups.entry(root).or_default().push(idx);
+    }
+    groups.into_values().collect()
+}
+
+fn record_canonical_rank(record: &AppStreamRecord) -> (u8, u8, u8, usize) {
+    let reverse_dns = u8::from(record.id.as_str().matches('.').count() >= 2);
+    let has_aliases = u8::from(!record.aliases.is_empty());
+    let richness = u8::from(record.verified)
+        + u8::from(!record.screenshots.is_empty())
+        + u8::from(!record.description_markup.is_empty())
+        + u8::from(matches!(
+            record.icon,
+            IconSource::LocalFile(_) | IconSource::Themed(_)
+        ));
+    (reverse_dns, has_aliases, richness, record.id.as_str().len())
+}
+
+fn register_aliases(
+    record: &AppStreamRecord,
+    canonical_key: &str,
+    alias_index: &mut HashMap<String, String>,
+) {
+    alias_index
+        .entry(record.id.as_str().to_ascii_lowercase())
+        .or_insert_with(|| canonical_key.to_owned());
+    for alias in &record.aliases {
+        alias_index
+            .entry(alias.as_str().to_ascii_lowercase())
+            .or_insert_with(|| canonical_key.to_owned());
+    }
 }
 
 fn build_origins_for_record<S: std::hash::BuildHasher>(
@@ -184,80 +314,76 @@ fn build_origins_for_record<S: std::hash::BuildHasher>(
     origins
 }
 
-fn merge_record_into(
-    by_id: &mut HashMap<AppId, AppEntry>,
-    record: AppStreamRecord,
-    origins: Vec<OriginInfo>,
-) {
-    if let Some(existing) = by_id.get_mut(&record.id) {
-        if existing.description_markup.is_empty() && !record.description_markup.is_empty() {
-            existing.description_markup = record.description_markup;
-        }
-        if existing.screenshots.is_empty() && !record.screenshots.is_empty() {
-            existing.screenshots = record.screenshots;
-        }
-        if matches!(
-            existing.icon,
-            IconSource::Fallback | IconSource::RemoteUrl(_)
-        ) && matches!(
-            record.icon,
-            IconSource::LocalFile(_) | IconSource::Themed(_)
-        ) {
-            existing.icon = record.icon;
-        }
-        if existing.developer.is_none() {
-            existing.developer = record.developer;
-        }
-        if existing.license.is_none() {
-            existing.license = record.license;
-        }
-        if existing.age_rating.is_none() {
-            existing.age_rating = record.age_rating;
-        }
-        if existing.releases.is_empty() {
-            existing.releases = record.releases;
-        }
-        if existing.links.is_empty() {
-            existing.links = record.links;
-        }
-        if existing.launchable_desktop_id.is_none() {
-            existing.launchable_desktop_id = record.launchable_desktop_id;
-        }
-        for category in record.categories {
-            if !existing.categories.contains(&category) {
-                existing.categories.push(category);
-            }
-        }
-        for origin in origins {
-            existing.merge_origin(origin);
-        }
-        return;
+fn record_to_entry(record: AppStreamRecord, origins: Vec<OriginInfo>) -> AppEntry {
+    AppEntry {
+        id: record.id,
+        name: record.name,
+        summary: record.summary,
+        description_markup: record.description_markup,
+        developer: record.developer,
+        license: record.license,
+        age_rating: record.age_rating,
+        categories: record.categories,
+        icon: record.icon,
+        screenshots: record.screenshots,
+        releases: record.releases,
+        links: record.links,
+        launchable_desktop_id: record.launchable_desktop_id,
+        origins,
+        featured: false,
     }
+}
 
-    by_id.insert(
-        record.id.clone(),
-        AppEntry {
-            id: record.id,
-            name: record.name,
-            summary: record.summary,
-            description_markup: record.description_markup,
-            developer: record.developer,
-            license: record.license,
-            age_rating: record.age_rating,
-            categories: record.categories,
-            icon: record.icon,
-            screenshots: record.screenshots,
-            releases: record.releases,
-            links: record.links,
-            launchable_desktop_id: record.launchable_desktop_id,
-            origins,
-            featured: false,
-        },
-    );
+fn merge_into_entry(existing: &mut AppEntry, record: AppStreamRecord, origins: Vec<OriginInfo>) {
+    if existing.summary.is_empty() && !record.summary.is_empty() {
+        existing.summary = record.summary;
+    }
+    if existing.description_markup.is_empty() && !record.description_markup.is_empty() {
+        existing.description_markup = record.description_markup;
+    }
+    if existing.screenshots.is_empty() && !record.screenshots.is_empty() {
+        existing.screenshots = record.screenshots;
+    }
+    if matches!(
+        existing.icon,
+        IconSource::Fallback | IconSource::RemoteUrl(_)
+    ) && matches!(
+        record.icon,
+        IconSource::LocalFile(_) | IconSource::Themed(_)
+    ) {
+        existing.icon = record.icon;
+    }
+    if existing.developer.is_none() {
+        existing.developer = record.developer;
+    }
+    if existing.license.is_none() {
+        existing.license = record.license;
+    }
+    if existing.age_rating.is_none() {
+        existing.age_rating = record.age_rating;
+    }
+    if existing.releases.is_empty() {
+        existing.releases = record.releases;
+    }
+    if existing.links.is_empty() {
+        existing.links = record.links;
+    }
+    if existing.launchable_desktop_id.is_none() {
+        existing.launchable_desktop_id = record.launchable_desktop_id;
+    }
+    for category in record.categories {
+        if !existing.categories.contains(&category) {
+            existing.categories.push(category);
+        }
+    }
+    for origin in origins {
+        existing.merge_origin(origin);
+    }
 }
 
 fn append_orphan_installed_flatpaks(
-    by_id: &mut HashMap<AppId, AppEntry>,
+    by_key: &mut HashMap<String, AppEntry>,
+    alias_index: &HashMap<String, String>,
     installed: &[FlatpakInstalledState],
 ) {
     for item in installed {
@@ -287,11 +413,13 @@ fn append_orphan_installed_flatpaks(
             permissions: item.permissions.clone(),
         };
 
-        if let Some(existing) = by_id.get_mut(&item.app_id) {
+        let lower = item.app_id.as_str().to_ascii_lowercase();
+        let target_key = alias_index.get(&lower).cloned().unwrap_or(lower);
+        if let Some(existing) = by_key.get_mut(&target_key) {
             existing.merge_origin(origin);
         } else {
-            by_id.insert(
-                item.app_id.clone(),
+            by_key.insert(
+                target_key,
                 AppEntry {
                     id: item.app_id.clone(),
                     name: item.name.clone(),
@@ -325,8 +453,35 @@ fn mark_featured(entries: &mut [AppEntry]) {
         b.1.cmp(&a.1)
             .then_with(|| entries[a.0].name.cmp(&entries[b.0].name))
     });
-    for (index, _) in ranked.into_iter().take(6) {
+
+    let mut picked = 0_usize;
+    let mut per_category: HashMap<Category, usize> = HashMap::new();
+    for &(index, _) in &ranked {
+        if picked >= 6 {
+            break;
+        }
+        let primary = entries[index].categories.first().copied();
+        if let Some(cat) = primary
+            && per_category.get(&cat).copied().unwrap_or(0) >= 2
+        {
+            continue;
+        }
         entries[index].featured = true;
+        picked += 1;
+        if let Some(cat) = primary {
+            *per_category.entry(cat).or_default() += 1;
+        }
+    }
+    if picked < 6 {
+        for (index, _) in ranked {
+            if picked >= 6 {
+                break;
+            }
+            if !entries[index].featured {
+                entries[index].featured = true;
+                picked += 1;
+            }
+        }
     }
 }
 
@@ -372,6 +527,7 @@ mod tests {
     fn sample_record(id: &str, flatpak: bool) -> AppStreamRecord {
         AppStreamRecord {
             id: AppId::normalized(id),
+            aliases: Vec::new(),
             name: "Demo".to_owned(),
             summary: "Demo app".to_owned(),
             description_markup: "<p>Demo</p>".to_owned(),
@@ -453,5 +609,51 @@ mod tests {
         assert_eq!(merged[0].id.as_str(), "org.example.NativeOnly");
         assert!(merged[0].has_source(SourceKind::Native));
         assert!(!merged[0].has_source(SourceKind::Flatpak));
+    }
+
+    #[test]
+    fn deduplicates_legacy_aliases_case_variants_and_multi_repo_native_origins() {
+        let mut legacy = sample_record("inkscape.desktop", false);
+        legacy.name = "Inkscape".to_owned();
+        legacy.native_pkgnames = vec!["inkscape".to_owned()];
+        legacy.origin_name = "fedora".to_owned();
+
+        let mut modern = sample_record("org.inkscape.Inkscape", false);
+        modern.name = "Inkscape".to_owned();
+        modern.aliases = vec![AppId::normalized("inkscape.desktop")];
+        modern.native_pkgnames = vec!["inkscape".to_owned()];
+        modern.origin_name = "updates".to_owned();
+
+        let mut case_variant = sample_record("org.inkscape.inkscape", false);
+        case_variant.name = "Inkscape".to_owned();
+        case_variant.native_pkgnames = vec!["inkscape".to_owned()];
+        case_variant.origin_name = "updates-testing".to_owned();
+
+        let merged = merge_catalog(
+            vec![legacy, modern, case_variant],
+            &[],
+            &HashMap::new(),
+            true,
+            false,
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id.as_str(), "org.inkscape.Inkscape");
+        assert_eq!(merged[0].origins.len(), 1);
+    }
+
+    #[test]
+    fn keeps_distinct_apps_in_same_native_package_separate() {
+        let mut writer = sample_record("org.libreoffice.Writer", false);
+        writer.name = "LibreOffice Writer".to_owned();
+        writer.native_pkgnames = vec!["libreoffice-core".to_owned()];
+        writer.launchable_desktop_id = Some("libreoffice-writer.desktop".to_owned());
+
+        let mut calc = sample_record("org.libreoffice.Calc", false);
+        calc.name = "LibreOffice Calc".to_owned();
+        calc.native_pkgnames = vec!["libreoffice-core".to_owned()];
+        calc.launchable_desktop_id = Some("libreoffice-calc.desktop".to_owned());
+
+        let merged = merge_catalog(vec![writer, calc], &[], &HashMap::new(), true, false);
+        assert_eq!(merged.len(), 2);
     }
 }

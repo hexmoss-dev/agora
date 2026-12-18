@@ -218,6 +218,7 @@ pub struct Screenshot {
     pub cached_thumbnail: Option<PathBuf>,
     pub cached_full: Option<PathBuf>,
     pub is_default: bool,
+    pub load_failed: bool,
 }
 
 impl Screenshot {
@@ -311,12 +312,48 @@ impl AppEntry {
     }
 
     pub fn merge_origin(&mut self, incoming: OriginInfo) {
-        if let Some(existing) = self
-            .origins
-            .iter_mut()
-            .find(|origin| origin.key == incoming.key)
-        {
-            *existing = incoming;
+        let same = |existing: &OriginInfo| match (&existing.key, &incoming.key) {
+            (
+                OriginKey::Native {
+                    package_name: a, ..
+                },
+                OriginKey::Native {
+                    package_name: b, ..
+                },
+            ) => a == b,
+            _ => existing.key == incoming.key,
+        };
+        if let Some(existing) = self.origins.iter_mut().find(|origin| same(origin)) {
+            if incoming.installed && !existing.installed {
+                existing.installed = true;
+                existing.key = incoming.key;
+                existing.display_label = incoming.display_label;
+            }
+            if existing.installed_version.is_none() {
+                existing.installed_version = incoming.installed_version;
+            }
+            if existing.available_version.is_none() {
+                existing.available_version = incoming.available_version;
+            }
+            if existing.download_size.is_none() {
+                existing.download_size = incoming.download_size;
+            }
+            if existing.installed_size.is_none() {
+                existing.installed_size = incoming.installed_size;
+            }
+            if existing.branch.is_none() {
+                existing.branch = incoming.branch;
+            }
+            if existing.eol_message.is_none() {
+                existing.eol_message = incoming.eol_message;
+            }
+            if !existing.verified && incoming.verified {
+                existing.verified = true;
+                existing.verified_website = incoming.verified_website;
+            }
+            if existing.permissions.is_empty() && !incoming.permissions.is_empty() {
+                existing.permissions = incoming.permissions;
+            }
         } else {
             self.origins.push(incoming);
         }

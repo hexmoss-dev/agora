@@ -12,6 +12,7 @@ pub fn view(app: &Agora) -> View<Message> {
     let matched_apps = app.matching_apps();
     let system_packages = app.filtered_system_packages();
     let preferred = SourceKind::from(app.prefs.preferred_source);
+    let show_source_badge = app.has_multiple_sources();
 
     let mut page_sections: Vec<View<Message>> = vec![source_filter_bar(
         app.search_filter,
@@ -26,7 +27,12 @@ pub fn view(app: &Agora) -> View<Message> {
             .description(tr!("empty-search-body"))
             .action(tr!("action-clear-search"), Message::ClearSearch);
         page_sections.push(empty_view.into());
-        return sections(page_sections).into();
+        return sections(page_sections)
+            .margin(Insets {
+                top: 8.0,
+                ..Insets::default()
+            })
+            .into();
     }
 
     if !matched_apps.is_empty() {
@@ -43,7 +49,7 @@ pub fn view(app: &Agora) -> View<Message> {
                     .on_press(Message::OpenApp(entry.id.clone()));
                 if entry.is_installed() {
                     row_view = row_view.suffix(badge(tr!("badge-installed"), BadgeKind::Success));
-                } else if !source_text.is_empty() {
+                } else if show_source_badge && !source_text.is_empty() {
                     row_view = row_view.suffix(badge(source_text, BadgeKind::Neutral));
                 }
                 row_view.into()

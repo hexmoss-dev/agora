@@ -43,10 +43,13 @@ pub fn page(
             build_description_rich_text,
         );
         let desc_section = section(tr!("details-description")).content(
-            overlay![rich.margin(Insets::all(14.0))]
-                .radius(14.0)
-                .background(paint::LIST)
-                .border(1.0, paint::CARD_RIM),
+            overlay![
+                rich.align(Align::Fill, Align::Start)
+                    .margin(Insets::all(14.0))
+            ]
+            .radius(14.0)
+            .background(paint::LIST)
+            .border(1.0, paint::CARD_RIM),
         );
         page_sections.push(desc_section.into());
     }
@@ -265,54 +268,44 @@ fn inline_job_bar(job: &ActiveJob) -> View<Message> {
 }
 
 fn screenshots_block(entry: &AppEntry, active_index: usize) -> View<Message> {
-    let clamped = active_index.min(entry.screenshots.len().saturating_sub(1));
+    let count = entry.screenshots.len();
+    let clamped = active_index.min(count.saturating_sub(1));
     let slides: Vec<View<Message>> = entry
         .screenshots
         .iter()
         .enumerate()
-        .map(|(index, shot)| {
-            let visual: View<Message> = match shot.display_path() {
-                Some(path) => fitted_picture(path.clone())
-                    .max_width(640.0)
-                    .max_height(360.0)
-                    .radius(12.0)
-                    .clip(),
-                None => overlay![
-                    col![
-                        icon("image-missing-symbolic", 32.0).opacity(DIM),
-                        ..shot.caption.as_ref().map(|cap| label(cap.clone())
-                            .font(Font::SMALL)
-                            .color(Paint::Foreground(DIM))),
-                    ]
-                    .spacing(6.0)
-                    .align(Align::Center, Align::Center)
-                ]
-                .min_size(0.0, 220.0)
-                .radius(12.0)
-                .background(paint::LIST)
-                .border(1.0, paint::CARD_RIM)
-                .into(),
-            };
-            overlay![visual]
-                .role(Role::Button)
-                .accessible_name(
-                    shot.caption
-                        .clone()
-                        .unwrap_or_else(|| tr!("details-open-screenshot")),
-                )
-                .on_press(Message::OpenLightbox(entry.id.clone(), index))
-                .key(("shot", index))
-                .into()
-        })
+        .map(|(index, shot)| screenshot_slide(entry, shot, index))
         .collect();
 
-    let count = entry.screenshots.len();
-    let strip = carousel(Axis::Across, slides)
-        .page(clamped)
-        .on_page_changed(Message::SelectScreenshot);
+    let stage: View<Message> = if slides.len() == 1 {
+        slides.into_iter().next().unwrap_or_else(empty)
+    } else {
+        carousel(Axis::Across, slides)
+            .page(clamped)
+            .on_page_changed(Message::SelectScreenshot)
+            .min_size(0.0, 320.0)
+            .max_height(340.0)
+            .expand_width()
+            .into()
+    };
+
+    let active_caption = entry
+        .screenshots
+        .get(clamped)
+        .and_then(|shot| shot.caption.as_ref())
+        .map(|cap| {
+            label(cap.clone())
+                .font(Font::SMALL)
+                .color(Paint::Foreground(DIM))
+                .wrap()
+                .align(Align::Center, Align::Start)
+        });
 
     if count <= 1 {
-        return strip.into();
+        return col![stage, ..active_caption]
+            .spacing(8.0)
+            .align(Align::Fill, Align::Start)
+            .into();
     }
 
     let prev = icon_button("go-previous-symbolic", tr!("action-previous-screenshot"))
@@ -328,13 +321,59 @@ fn screenshots_block(entry: &AppEntry, active_index: usize) -> View<Message> {
         .color(Paint::Foreground(DIM));
 
     col![
-        strip,
+        stage,
+        ..active_caption,
         row![prev, counter, next]
             .spacing(12.0)
             .align(Align::Center, Align::Center),
     ]
     .spacing(8.0)
+    .align(Align::Fill, Align::Start)
     .into()
+}
+
+fn screenshot_slide(
+    entry: &AppEntry,
+    shot: &crate::model::Screenshot,
+    index: usize,
+) -> View<Message> {
+    let loaded = shot.display_path().is_some();
+    let visual: View<Message> = if let Some(path) = shot.display_path() {
+        fitted_picture(path.clone()).expand().radius(12.0).clip()
+    } else if shot.load_failed {
+        col![
+            icon("image-missing-symbolic", 32.0).opacity(DIM),
+            label(tr!("details-screenshot-unavailable"))
+                .font(Font::SMALL)
+                .color(Paint::Foreground(DIM)),
+        ]
+        .spacing(8.0)
+        .align(Align::Center, Align::Center)
+        .into()
+    } else {
+        spinner()
+            .min_size(24.0, 24.0)
+            .align(Align::Center, Align::Center)
+    };
+
+    let mut frame = overlay![visual]
+        .min_size(0.0, 320.0)
+        .max_height(340.0)
+        .expand_width()
+        .radius(12.0);
+    if !loaded {
+        frame = frame.background(paint::LIST).border(1.0, paint::CARD_RIM);
+    }
+    frame
+        .role(Role::Button)
+        .accessible_name(
+            shot.caption
+                .clone()
+                .unwrap_or_else(|| tr!("details-open-screenshot")),
+        )
+        .on_press(Message::OpenLightbox(entry.id.clone(), index))
+        .key(("shot", index))
+        .into()
 }
 
 fn permissions_section(origin: &OriginInfo) -> View<Message> {
@@ -390,11 +429,16 @@ fn metadata_section(entry: &AppEntry, active_origin: Option<&OriginInfo>) -> Vie
 }
 
 fn detail_value_row(title: String, value: String) -> View<Message> {
+    if value.chars().count() > 36 {
+        return list_row(title).subtitle(value).into();
+    }
     list_row(title)
         .suffix(
             label(value)
                 .color(Paint::Foreground(DIM))
                 .selectable()
+                .ellipsize()
+                .max_width(300.0)
                 .align(Align::End, Align::Center),
         )
         .into()
@@ -457,7 +501,8 @@ pub fn lightbox_view(app: &Agora, app_id: &AppId, index: usize) -> Option<View<M
 
     let stage: View<Message> = match shot.full_path() {
         Some(path) => fitted_picture(path.clone())
-            .align(Align::Center, Align::Center)
+            .expand()
+            .radius(10.0)
             .margin(Insets::all(24.0)),
         None => loading_placeholder(shot.caption.clone()),
     };

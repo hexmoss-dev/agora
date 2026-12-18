@@ -129,6 +129,11 @@ pub enum BackendEvent {
         full_resolution: bool,
         path: PathBuf,
     },
+    MediaFailed {
+        app_id: AppId,
+        screenshot_index: Option<usize>,
+        full_resolution: bool,
+    },
     OfflineRebootResult(Result<(), BackendError>),
     NoticeError(BackendError),
     NetworkOnlineChanged(bool),

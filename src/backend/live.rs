@@ -30,6 +30,7 @@ use crate::{
 };
 
 const MAX_CONCURRENT_MEDIA_DOWNLOADS: usize = 4;
+const MAX_QUEUED_MEDIA_DOWNLOADS: usize = 64;
 const EXTERNAL_WATCH_DEBOUNCE: Duration = Duration::from_millis(600);
 
 pub fn spawn_live_backend() -> BackendHandle {
@@ -135,6 +136,7 @@ struct LiveCoordinator {
     native_queue: VecDeque<NativeQueuedJob>,
     native_running: bool,
     media_in_flight: HashSet<(AppId, Option<usize>, bool)>,
+    media_queue: VecDeque<(AppId, Option<usize>, bool)>,
     media_active_count: usize,
     desktop_watch: Option<meridian_loop::Source>,
 }
@@ -156,6 +158,7 @@ impl LiveCoordinator {
             native_queue: VecDeque::new(),
             native_running: false,
             media_in_flight: HashSet::new(),
+            media_queue: VecDeque::new(),
             media_active_count: 0,
             desktop_watch: None,
         }
@@ -229,7 +232,7 @@ impl LiveCoordinator {
                 app_id,
                 screenshot_index,
                 full_resolution,
-            } => Self::start_fetch_media(this, app_id, screenshot_index, full_resolution),
+            } => Self::start_fetch_media(&this, app_id, screenshot_index, full_resolution),
             BackendCommand::SyncUpdateTimer { prefs } => {
                 meridian_loop::spawn(async move {
                     power::sync_update_timer(&prefs).await;
@@ -921,69 +924,141 @@ impl LiveCoordinator {
     }
 
     fn start_fetch_media(
-        this: Rc<RefCell<Self>>,
+        this: &Rc<RefCell<Self>>,
         app_id: AppId,
         screenshot_index: Option<usize>,
         full_resolution: bool,
     ) {
-        let (url, max_bytes, cache) = {
+        {
             let mut state = this.borrow_mut();
-            if state.media_active_count >= MAX_CONCURRENT_MEDIA_DOWNLOADS {
+            let key = (app_id, screenshot_index, full_resolution);
+            if !state.media_in_flight.insert(key.clone()) {
                 return;
             }
-            let key = (app_id.clone(), screenshot_index, full_resolution);
-            if !state.media_in_flight.insert(key) {
-                return;
+            if state.media_queue.len() >= MAX_QUEUED_MEDIA_DOWNLOADS
+                && let Some(evicted) = state.media_queue.pop_front()
+            {
+                state.media_in_flight.remove(&evicted);
             }
-            let Some(app) = state.apps.iter().find(|entry| entry.id == app_id) else {
-                state
-                    .media_in_flight
-                    .remove(&(app_id, screenshot_index, full_resolution));
-                return;
-            };
-            let url = match screenshot_index {
-                None => match &app.icon {
-                    IconSource::RemoteUrl(url) => Some((url.clone(), MAX_ICON_BYTES)),
-                    _ => None,
-                },
-                Some(index) => app.screenshots.get(index).map(|shot| {
-                    let chosen = if full_resolution {
-                        shot.full_url.clone()
-                    } else {
-                        shot.thumbnail_url
-                            .clone()
-                            .unwrap_or_else(|| shot.full_url.clone())
-                    };
-                    (chosen, MAX_SCREENSHOT_BYTES)
-                }),
-            };
-            let Some((url, limit)) = url else {
-                state
-                    .media_in_flight
-                    .remove(&(app_id, screenshot_index, full_resolution));
-                return;
-            };
-            state.media_active_count += 1;
-            (url, limit, state.media.clone())
-        };
+            state.media_queue.push_back(key);
+        }
+        Self::pump_media_queue(this);
+    }
 
-        meridian_loop::spawn(async move {
-            let fetched = meridian_loop::off_thread(move || cache.fetch(&url, max_bytes)).await;
-            let mut state = this.borrow_mut();
-            state.media_active_count = state.media_active_count.saturating_sub(1);
-            state
-                .media_in_flight
-                .remove(&(app_id.clone(), screenshot_index, full_resolution));
-            if let Ok(Ok(path)) = fetched {
-                state.emit(BackendEvent::MediaCached {
+    fn pump_media_queue(this: &Rc<RefCell<Self>>) {
+        loop {
+            let next = {
+                let mut state = this.borrow_mut();
+                if state.media_active_count >= MAX_CONCURRENT_MEDIA_DOWNLOADS {
+                    return;
+                }
+                let Some(key) = state.media_queue.pop_front() else {
+                    return;
+                };
+                let (ref app_id, screenshot_index, full_resolution) = key;
+                let Some((candidates, limit)) = resolve_media_candidates(
+                    &state.apps,
                     app_id,
                     screenshot_index,
                     full_resolution,
-                    path,
-                });
-            }
-        });
+                ) else {
+                    state.media_in_flight.remove(&key);
+                    continue;
+                };
+                state.media_active_count += 1;
+                (key, candidates, limit, state.media.clone())
+            };
+
+            let (key, candidates, max_bytes, cache) = next;
+            let this_done = Rc::clone(this);
+            meridian_loop::spawn(async move {
+                let fetched = meridian_loop::off_thread(move || {
+                    fetch_first_media(&cache, &candidates, max_bytes)
+                })
+                .await;
+                {
+                    let mut state = this_done.borrow_mut();
+                    state.media_active_count = state.media_active_count.saturating_sub(1);
+                    state.media_in_flight.remove(&key);
+                    let (app_id, screenshot_index, full_resolution) = key;
+                    match fetched {
+                        Ok(Ok((path, used_full))) => {
+                            state.emit(BackendEvent::MediaCached {
+                                app_id,
+                                screenshot_index,
+                                full_resolution: used_full,
+                                path,
+                            });
+                        }
+                        Ok(Err(error)) => {
+                            tracing::debug!(
+                                "media fetch failed for {} ({screenshot_index:?}): {error}",
+                                app_id
+                            );
+                            state.emit(BackendEvent::MediaFailed {
+                                app_id,
+                                screenshot_index,
+                                full_resolution,
+                            });
+                        }
+                        Err(_) => {
+                            state.emit(BackendEvent::MediaFailed {
+                                app_id,
+                                screenshot_index,
+                                full_resolution,
+                            });
+                        }
+                    }
+                }
+                Self::pump_media_queue(&this_done);
+            });
+        }
     }
+}
+
+fn resolve_media_candidates(
+    apps: &[AppEntry],
+    app_id: &AppId,
+    screenshot_index: Option<usize>,
+    full_resolution: bool,
+) -> Option<(Vec<(String, bool)>, u64)> {
+    let app = apps.iter().find(|entry| entry.id == *app_id)?;
+    match screenshot_index {
+        None => match &app.icon {
+            IconSource::RemoteUrl(url) => Some((vec![(url.clone(), false)], MAX_ICON_BYTES)),
+            _ => None,
+        },
+        Some(index) => {
+            let shot = app.screenshots.get(index)?;
+            let mut urls = Vec::with_capacity(2);
+            if full_resolution {
+                urls.push((shot.full_url.clone(), true));
+            } else {
+                if let Some(thumb) = &shot.thumbnail_url
+                    && thumb != &shot.full_url
+                {
+                    urls.push((thumb.clone(), false));
+                }
+                urls.push((shot.full_url.clone(), true));
+            }
+            Some((urls, MAX_SCREENSHOT_BYTES))
+        }
+    }
+}
+
+fn fetch_first_media(
+    cache: &MediaCache,
+    candidates: &[(String, bool)],
+    max_bytes: u64,
+) -> Result<(PathBuf, bool), String> {
+    let mut last_error = String::from("no media URLs");
+    for (url, used_full) in candidates {
+        match cache.fetch(url, max_bytes) {
+            Ok(path) => return Ok((path, *used_full)),
+            Err(error) => last_error = format!("{url}: {error}"),
+        }
+    }
+    Err(last_error)
 }
 
 async fn run_pk_queued_job(

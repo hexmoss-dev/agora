@@ -18,7 +18,19 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
     }
 
     let preferred = SourceKind::from(app.prefs.preferred_source);
-    let side_margin = if cx.narrow() { 16.0 } else { 24.0 };
+    let show_source_badge = app.has_multiple_sources();
+    let narrow = cx.narrow();
+    let side_margin = if narrow { 16.0 } else { 24.0 };
+    let (card_min, card_max) = if narrow {
+        (260.0, 600.0)
+    } else {
+        (280.0, 340.0)
+    };
+    let (cat_min, cat_max) = if narrow {
+        (160.0, 360.0)
+    } else {
+        (172.0, 220.0)
+    };
     let mut blocks: Vec<View<Message>> = Vec::new();
 
     let featured: Vec<View<Message>> = app
@@ -26,13 +38,15 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         .iter()
         .filter(|entry| entry.featured)
         .take(6)
-        .map(|entry| app_card(entry, preferred))
+        .map(|entry| app_card(entry, preferred, show_source_badge))
         .collect();
     if !featured.is_empty() {
         blocks.push(
             col![
                 section_heading(tr!("explore-featured")),
-                wrap_box(featured).item_width(280.0, 326.0).spacing(12.0),
+                wrap_box(featured)
+                    .item_width(card_min, card_max)
+                    .spacing(12.0),
             ]
             .spacing(10.0)
             .into(),
@@ -48,25 +62,36 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         blocks.push(
             col![
                 section_heading(tr!("explore-categories")),
-                wrap_box(categories).item_width(172.0, 260.0).spacing(10.0),
+                wrap_box(categories)
+                    .item_width(cat_min, cat_max)
+                    .spacing(10.0),
             ]
             .spacing(10.0)
             .into(),
         );
     }
 
-    let more_apps: Vec<View<Message>> = app
-        .apps
-        .iter()
-        .filter(|entry| !entry.featured)
+    let mut candidates: Vec<&crate::model::AppEntry> =
+        app.apps.iter().filter(|entry| !entry.featured).collect();
+    candidates.sort_by_key(|entry| {
+        (
+            u8::from(matches!(entry.icon, crate::model::IconSource::Fallback)),
+            u8::from(entry.summary.is_empty()),
+            u8::from(entry.screenshots.is_empty()),
+        )
+    });
+    let more_apps: Vec<View<Message>> = candidates
+        .into_iter()
         .take(12)
-        .map(|entry| app_card(entry, preferred))
+        .map(|entry| app_card(entry, preferred, show_source_badge))
         .collect();
     if !more_apps.is_empty() {
         blocks.push(
             col![
                 section_heading(tr!("explore-more")),
-                wrap_box(more_apps).item_width(280.0, 326.0).spacing(12.0),
+                wrap_box(more_apps)
+                    .item_width(card_min, card_max)
+                    .spacing(12.0),
             ]
             .spacing(10.0)
             .into(),

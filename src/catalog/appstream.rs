@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use libappstream::{
     BundleKind, Component, ComponentKind, ComponentScope, IconKind, ImageKind, LaunchableKind,
-    Pool, PoolFlags, ScreenshotKind, UrlKind, prelude::*,
+    Pool, PoolFlags, ProvidedKind, ScreenshotKind, UrlKind, prelude::*,
 };
 
 use crate::{
@@ -96,8 +96,12 @@ fn convert_component(component: &Component) -> Option<AppStreamRecord> {
         _ => FlatpakScope::System,
     };
 
+    let launchable_desktop_id = extract_launchable(component);
+    let aliases = extract_aliases(component, launchable_desktop_id.as_deref());
+
     Some(AppStreamRecord {
         id,
+        aliases,
         name,
         summary,
         description_markup,
@@ -109,7 +113,7 @@ fn convert_component(component: &Component) -> Option<AppStreamRecord> {
         screenshots: extract_screenshots(component),
         releases: extract_releases(component),
         links: extract_links(component),
-        launchable_desktop_id: extract_launchable(component),
+        launchable_desktop_id,
         flatpak_bundle,
         native_pkgnames,
         origin_name: component
@@ -188,14 +192,43 @@ fn extract_icon(component: &Component) -> IconSource {
     remote.unwrap_or(IconSource::Fallback)
 }
 
+fn extract_aliases(component: &Component, launchable: Option<&str>) -> Vec<AppId> {
+    let mut aliases: Vec<AppId> = Vec::new();
+    let mut push = |raw: &str| {
+        let normalized = AppId::normalized(raw);
+        if !normalized.as_str().is_empty()
+            && !aliases
+                .iter()
+                .any(|item| item.as_str().eq_ignore_ascii_case(normalized.as_str()))
+        {
+            aliases.push(normalized);
+        }
+    };
+    for replaced in component.replaces() {
+        push(replaced.as_str());
+    }
+    if let Some(provided) = component.provided_for_kind(ProvidedKind::Id) {
+        for item in provided.items() {
+            push(item.as_str());
+        }
+    }
+    if let Some(desktop_id) = launchable {
+        push(desktop_id);
+    }
+    aliases
+}
+
 fn extract_screenshots(component: &Component) -> Vec<Screenshot> {
-    let mut shots = Vec::new();
+    let mut shots: Vec<Screenshot> = Vec::new();
     for shot in component
         .screenshots_all()
         .into_iter()
         .take(MAX_SCREENSHOTS_PER_APP)
     {
-        let images = shot.images_all();
+        let mut images = shot.images();
+        if images.is_empty() {
+            images = shot.images_all();
+        }
         let full_url = images
             .iter()
             .filter(|img| img.kind() == ImageKind::Source)
@@ -208,6 +241,9 @@ fn extract_screenshots(component: &Component) -> Vec<Screenshot> {
         let Some(full_url) = full_url else {
             continue;
         };
+        if shots.iter().any(|existing| existing.full_url == full_url) {
+            continue;
+        }
         let thumbnail_url = images
             .iter()
             .filter(|img| {
@@ -222,6 +258,7 @@ fn extract_screenshots(component: &Component) -> Vec<Screenshot> {
             cached_thumbnail: None,
             cached_full: None,
             is_default: shot.kind() == ScreenshotKind::Default,
+            load_failed: false,
         });
     }
     shots.sort_by_key(|shot| !shot.is_default);
