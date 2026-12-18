@@ -15,6 +15,7 @@ pub fn view(app: &Agora) -> View<Message> {
 
     let mut page_sections: Vec<View<Message>> = vec![source_filter_bar(
         app.search_filter,
+        app.flatpak_availability.is_available(),
         app.native_availability.is_available(),
         true,
         Message::SetSearchFilter,

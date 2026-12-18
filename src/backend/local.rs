@@ -1,9 +1,11 @@
 use std::{fs, path::Path};
 
-use libflatpak::{BundleRef, gio, prelude::*};
 use meridian_desktop::KeyFile;
 
-use crate::model::{BackendError, LocalFileKind, LocalPackageInfo};
+use crate::{
+    backend::flatpak_dl,
+    model::{BackendError, LocalFileKind, LocalPackageInfo},
+};
 
 const MAX_DESCRIPTOR_BYTES: u64 = 1024 * 1024;
 
@@ -85,19 +87,34 @@ fn inspect_flatpakrepo(path: &Path, size_bytes: u64) -> Result<LocalPackageInfo,
 }
 
 fn inspect_flatpak_bundle(path: &Path, size_bytes: u64) -> Result<LocalPackageInfo, BackendError> {
-    let file = gio::File::for_path(path);
-    let bundle = BundleRef::new(&file)
+    let Ok(api) = flatpak_dl::api() else {
+        return Ok(LocalPackageInfo {
+            path: path.to_path_buf(),
+            kind: LocalFileKind::FlatpakBundle,
+            name: file_stem_name(path),
+            id: None,
+            version: None,
+            summary: None,
+            remote_url: None,
+            signed: false,
+            size_bytes,
+        });
+    };
+    let bundle = api
+        .inspect_bundle(path)
         .map_err(|err| BackendError::InvalidInput(format!("Invalid Flatpak bundle: {err}")))?;
-    let id = bundle.name().map(|val| val.to_string());
-    let name = id.clone().unwrap_or_else(|| file_stem_name(path));
+    let name = bundle.name.clone().unwrap_or_else(|| file_stem_name(path));
     Ok(LocalPackageInfo {
         path: path.to_path_buf(),
         kind: LocalFileKind::FlatpakBundle,
         name,
-        id,
-        version: bundle.branch().map(|val| val.to_string()),
-        summary: bundle.origin().map(|origin| format!("Origin: {origin}")),
-        remote_url: bundle.origin().map(|val| val.to_string()),
+        id: bundle.name,
+        version: bundle.branch,
+        summary: bundle
+            .origin
+            .as_ref()
+            .map(|origin| format!("Origin: {origin}")),
+        remote_url: bundle.origin,
         signed: false,
         size_bytes,
     })

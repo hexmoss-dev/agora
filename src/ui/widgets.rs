@@ -195,13 +195,14 @@ pub fn job_progress_row(job: &ActiveJob) -> View<Message> {
 
 pub fn source_filter_bar(
     active: SourceFilter,
+    flatpak_available: bool,
     native_available: bool,
     include_installed: bool,
     on_pick: impl Fn(SourceFilter) -> Message + 'static,
 ) -> View<Message> {
     let mut filters = vec![(SourceFilter::All, tr!("filter-all"))];
-    filters.push((SourceFilter::Flatpak, tr!("source-flatpak")));
-    if native_available {
+    if flatpak_available && native_available {
+        filters.push((SourceFilter::Flatpak, tr!("source-flatpak")));
         filters.push((SourceFilter::Native, tr!("source-native")));
     }
     if include_installed {

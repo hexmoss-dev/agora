@@ -6,10 +6,10 @@ use crate::{
     backend::{BackendCommand, BackendEvent, BackendHandle, CatalogSnapshot},
     catalog::media::validate_external_link,
     model::{
-        APP_ID, ActiveJob, AppEntry, AppId, BackendError, Category, FlatpakScope, IconSource,
-        JobPhase, LocalPackageInfo, MAX_SEARCH_APPS, MAX_SEARCH_SYSTEM_PACKAGES,
-        NativeAvailability, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact, RepoKind,
-        RepoSource, RuntimeEntry, SourceFilter, SourceKind, SystemPackage,
+        APP_ID, ActiveJob, AppEntry, AppId, BackendAvailability, BackendError, Category,
+        FlatpakScope, IconSource, JobPhase, LocalPackageInfo, MAX_SEARCH_APPS,
+        MAX_SEARCH_SYSTEM_PACKAGES, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact,
+        RepoKind, RepoSource, RuntimeEntry, SourceFilter, SourceKind, SystemPackage,
     },
     settings::{AgoraPreferences, CheckInterval, FlatpakScopeSetting, PreferredSourceSetting},
     tr, ui,
@@ -160,7 +160,7 @@ pub enum Message {
     SetSkipMetered(bool),
     SetNativeOfflineUpdates(bool),
     OpenExternalUrl(String),
-    DismissNativeBanner,
+    DismissAvailabilityBanner,
     DismissErrorBanner,
     CloseModal,
 }
@@ -191,8 +191,9 @@ pub struct Agora {
     pub(crate) search_generation: u64,
     search_timer: Option<Timer>,
     pub(crate) jobs: HashMap<u64, ActiveJob>,
-    pub(crate) native_availability: NativeAvailability,
-    pub(crate) native_banner_dismissed: bool,
+    pub(crate) native_availability: BackendAvailability,
+    pub(crate) flatpak_availability: BackendAvailability,
+    pub(crate) availability_banner_dismissed: bool,
     pub(crate) offline_state: OfflineUpdateState,
     pub(crate) network_online: bool,
     pub(crate) last_checked_epoch: Option<i64>,
@@ -236,8 +237,9 @@ impl Agora {
             search_generation: 0,
             search_timer: None,
             jobs: HashMap::new(),
-            native_availability: NativeAvailability::Available,
-            native_banner_dismissed: false,
+            native_availability: BackendAvailability::Available,
+            flatpak_availability: BackendAvailability::Available,
+            availability_banner_dismissed: false,
             offline_state: OfflineUpdateState::None,
             network_online: true,
             last_checked_epoch: None,
@@ -245,6 +247,10 @@ impl Agora {
             pending_app_uri: None,
             backend_sub_id: 1,
         }
+    }
+
+    pub fn has_multiple_sources(&self) -> bool {
+        self.native_availability.is_available() && self.flatpak_availability.is_available()
     }
 
     pub fn app_by_id(&self, id: &AppId) -> Option<&AppEntry> {
@@ -373,6 +379,7 @@ impl Agora {
         self.updates = snapshot.updates;
         self.repos = snapshot.repos;
         self.native_availability = snapshot.native_availability;
+        self.flatpak_availability = snapshot.flatpak_availability;
         self.offline_state = snapshot.offline_state;
         self.network_online = snapshot.network_online;
         self.last_checked_epoch = snapshot.last_checked_epoch;
@@ -1007,7 +1014,7 @@ impl Agora {
                     self.sender.toast(tr!("toast-invalid-link"));
                 }
             }
-            Message::DismissNativeBanner => self.native_banner_dismissed = true,
+            Message::DismissAvailabilityBanner => self.availability_banner_dismissed = true,
             Message::DismissErrorBanner => self.error_banner = None,
             Message::CloseModal => self.modal = ActiveModal::None,
             _ => {}

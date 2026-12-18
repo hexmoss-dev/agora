@@ -21,10 +21,13 @@ path = "src/main.rs"
 [dependencies]
 async-channel = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+gio = "0.21"
+glib = "0.21"
 hex = "0.4"
 jiff = "1"
 libappstream = "0.4"
-libflatpak = "0.7"
+libc = "0.2"
+libloading = "0.8"
 meridian-config = { path = "../meridian/crates/meridian-config" }
 meridian-desktop = { path = "../meridian/crates/meridian-desktop" }
 meridian-dirs = { path = "../meridian/crates/meridian-dirs" }
@@ -55,7 +58,7 @@ meridian-toolkit = { path = "../meridian/crates/meridian-toolkit", features = ["
 tempfile = "3"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

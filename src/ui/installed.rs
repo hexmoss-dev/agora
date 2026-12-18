@@ -18,9 +18,10 @@ pub fn view(app: &Agora) -> View<Message> {
         page_sections.push(section(tr!("installed-active-jobs")).rows(rows).into());
     }
 
-    if app.native_availability.is_available() {
+    if app.has_multiple_sources() {
         page_sections.push(source_filter_bar(
             app.installed_filter,
+            true,
             true,
             false,
             Message::SetInstalledFilter,

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use libflatpak::gio::{self, prelude::CancellableExt};
+use gio::prelude::CancellableExt;
 use meridian_desktop::apps::Watcher;
 
 use crate::{
@@ -23,8 +23,8 @@ use crate::{
         media::{MAX_ICON_BYTES, MAX_SCREENSHOT_BYTES, MediaCache},
     },
     model::{
-        ActiveJob, AppEntry, AppId, BackendError, FlatpakScope, IconSource, JobKind, JobPhase,
-        LocalFileKind, LocalPackageInfo, NativeAvailability, OfflineUpdateState, OriginKey,
+        ActiveJob, AppEntry, AppId, BackendAvailability, BackendError, FlatpakScope, IconSource,
+        JobKind, JobPhase, LocalFileKind, LocalPackageInfo, OfflineUpdateState, OriginKey,
         PendingUpdate, RemovalImpact, RepoKind, SourceKind,
     },
 };
@@ -123,7 +123,8 @@ impl NativeQueuedJob {
 struct LiveCoordinator {
     tx: async_channel::Sender<BackendEvent>,
     pk: Option<PackageKitClient>,
-    native_availability: NativeAvailability,
+    native_availability: BackendAvailability,
+    flatpak_availability: BackendAvailability,
     apps: Vec<AppEntry>,
     updates: Vec<PendingUpdate>,
     media: MediaCache,
@@ -143,7 +144,8 @@ impl LiveCoordinator {
         Self {
             tx,
             pk: None,
-            native_availability: NativeAvailability::Available,
+            native_availability: BackendAvailability::Available,
+            flatpak_availability: BackendAvailability::Available,
             apps: Vec::new(),
             updates: Vec::new(),
             media: MediaCache::default_location(),
@@ -260,16 +262,31 @@ impl LiveCoordinator {
         let network = power::query_network_status().await;
         let pk_probe = PackageKitClient::connect().await;
         let (pk, native_availability) = match pk_probe {
-            Ok(client) => (Some(client), NativeAvailability::Available),
+            Ok(client) => (Some(client), BackendAvailability::Available),
             Err(unavailable) => (None, unavailable),
         };
+        let native_ok = native_availability.is_available();
 
         let fp_future = meridian_loop::off_thread(move || {
-            let records = appstream::load_pool_records();
-            let (fp_installed, runtimes) = flatpak::list_installed();
-            let fp_repos = flatpak::list_remotes();
-            let fp_updates = flatpak::list_updates(refresh_remote);
-            (records, fp_installed, runtimes, fp_repos, fp_updates)
+            let flatpak_availability = flatpak::availability();
+            let flatpak_ok = flatpak_availability.is_available();
+            let records = appstream::load_pool_records(native_ok, flatpak_ok);
+            let (fp_installed, runtimes, fp_repos, fp_updates) = if flatpak_ok {
+                let (installed, runtimes) = flatpak::list_installed();
+                let repos = flatpak::list_remotes();
+                let updates = flatpak::list_updates(refresh_remote);
+                (installed, runtimes, repos, updates)
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            };
+            (
+                flatpak_availability,
+                records,
+                fp_installed,
+                runtimes,
+                fp_repos,
+                fp_updates,
+            )
         });
 
         let (native_installed, native_repos, native_updates, offline_state) =
@@ -288,7 +305,9 @@ impl LiveCoordinator {
                 )
             };
 
-        let Ok((records, fp_installed, runtimes, mut repos, mut updates)) = fp_future.await else {
+        let Ok((flatpak_availability, records, fp_installed, runtimes, mut repos, mut updates)) =
+            fp_future.await
+        else {
             this.borrow()
                 .emit(BackendEvent::NoticeError(BackendError::Failed(
                     "Catalog worker failed".to_owned(),
@@ -297,10 +316,15 @@ impl LiveCoordinator {
         };
 
         let media = this.borrow().media.clone();
-        let native_ok = native_availability.is_available();
+        let flatpak_ok = flatpak_availability.is_available();
         let merged = meridian_loop::off_thread(move || {
-            let mut apps =
-                catalog::merge_catalog(records, &fp_installed, &native_installed, native_ok);
+            let mut apps = catalog::merge_catalog(
+                records,
+                &fp_installed,
+                &native_installed,
+                native_ok,
+                flatpak_ok,
+            );
             hydrate_cached_media(&mut apps, &media);
             let enriched_native = enrich_native_updates(native_updates, &apps, &native_installed);
             updates.extend(enriched_native);
@@ -324,6 +348,7 @@ impl LiveCoordinator {
             updates: updates.clone(),
             repos,
             native_availability: native_availability.clone(),
+            flatpak_availability: flatpak_availability.clone(),
             offline_state,
             network_online: network.online,
             last_checked_epoch: Some(now_epoch),
@@ -333,6 +358,7 @@ impl LiveCoordinator {
             let mut state = this.borrow_mut();
             state.pk = pk;
             state.native_availability = native_availability;
+            state.flatpak_availability = flatpak_availability;
             state.apps = apps;
             state.updates = updates;
             state.emit(BackendEvent::CatalogLoaded(Box::new(snapshot)));

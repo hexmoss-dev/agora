@@ -62,9 +62,13 @@ async fn check_and_notify() -> Result<(), String> {
         return Ok(());
     }
 
-    let mut updates = meridian_loop::off_thread(|| flatpak::list_updates(true))
-        .await
-        .unwrap_or_default();
+    let mut updates = if flatpak::is_available() {
+        meridian_loop::off_thread(|| flatpak::list_updates(true))
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     if let Ok(pk) = PackageKitClient::connect().await {
         let _ = pk.refresh_cache(false, true).await;

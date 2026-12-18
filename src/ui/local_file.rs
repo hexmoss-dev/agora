@@ -13,7 +13,13 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
         info.kind,
         LocalFileKind::FlatpakRef | LocalFileKind::FlatpakRepo | LocalFileKind::FlatpakBundle
     );
-    let native_blocked = !is_flatpak && !app.native_availability.is_available();
+    let blocked_reason = if is_flatpak && !app.flatpak_availability.is_available() {
+        Some(tr!("local-flatpak-unavailable"))
+    } else if !is_flatpak && !app.native_availability.is_available() {
+        Some(tr!("local-native-unavailable"))
+    } else {
+        None
+    };
 
     let mut page_sections: Vec<View<Message>> = vec![header_view(info)];
     if !info.signed {
@@ -25,7 +31,7 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
     page_sections.push(details_section(info, is_flatpak, flatpak_scope));
     page_sections.push(install_action_view(
         info,
-        native_blocked,
+        blocked_reason,
         app.jobs.is_empty(),
     ));
 
@@ -117,7 +123,11 @@ fn details_section(
     section(tr!("details-information")).rows(rows).into()
 }
 
-fn install_action_view(info: &LocalPackageInfo, native_blocked: bool, idle: bool) -> View<Message> {
+fn install_action_view(
+    info: &LocalPackageInfo,
+    blocked_reason: Option<String>,
+    idle: bool,
+) -> View<Message> {
     let primary_label = if info.kind == LocalFileKind::FlatpakRepo {
         tr!("action-add-source")
     } else {
@@ -126,11 +136,11 @@ fn install_action_view(info: &LocalPackageInfo, native_blocked: bool, idle: bool
     let install_btn = button(primary_label)
         .large()
         .suggested()
-        .enabled(!native_blocked && idle)
+        .enabled(blocked_reason.is_none() && idle)
         .on_press(Message::InstallLocalFile)
         .align(Align::Start, Align::Center);
-    let reason = native_blocked.then(|| {
-        label(tr!("local-native-unavailable"))
+    let reason = blocked_reason.map(|text| {
+        label(text)
             .font(Font::SMALL)
             .color(Paint::Foreground(DIM))
             .align(Align::Start, Align::Start)

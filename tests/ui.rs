@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use agora::{
     app::{ActiveModal, Agora, Message, RootTab},
     backend::fake::{FakeConfig, spawn_fake_backend},
-    model::{AppEntry, AppId, NativeAvailability, OfflineUpdateState},
+    model::{AppEntry, AppId, BackendAvailability, NativeAvailability, OfflineUpdateState},
 };
 use meridian_toolkit::{settings::Settings, testing::AppDriver};
 
@@ -228,4 +228,50 @@ fn external_link_blocks_non_http_schemes_and_updates_shows_changelog() {
 
     driver.shortcut("<Control>3");
     assert!(driver.shows("What's New"));
+}
+
+#[test]
+fn degrades_cleanly_to_native_only_when_flatpak_is_unavailable() {
+    let config = FakeConfig {
+        flatpak_availability: BackendAvailability::Unavailable(
+            "Flatpak library (libflatpak.so.0) is not installed".to_owned(),
+        ),
+        ..FakeConfig::default()
+    };
+    let (mut driver, _dir) = start_driver(config);
+    assert!(driver.shows("Flatpak is unavailable on this system; showing system packages only"));
+    assert!(driver.shows("Caret"));
+    assert!(driver.shows("Blender"));
+    assert!(!driver.shows("VLC"));
+
+    driver.send(Message::OpenSources);
+    assert!(driver.shows("Flatpak Unavailable"));
+    assert!(driver.shows("Flatpak library (libflatpak.so.0) is not installed"));
+    assert!(driver.shows("Fedora"));
+    assert!(!driver.shows("Add Remote…"));
+    driver.send(Message::CloseModal);
+
+    driver.send(Message::OpenLocalFile(PathBuf::from(
+        "/tmp/demo.flatpakref",
+    )));
+    driver.run_until("local flatpakref page pushed", |d| {
+        d.with(|app| app.stack_depth() == 1)
+    });
+    assert!(driver.shows("Flatpak is unavailable on this system"));
+}
+
+#[test]
+fn runs_cleanly_when_neither_backend_is_available() {
+    let config = FakeConfig {
+        native_availability: BackendAvailability::Unavailable("No PackageKit".to_owned()),
+        flatpak_availability: BackendAvailability::Unavailable("No Flatpak".to_owned()),
+        ..FakeConfig::default()
+    };
+    let (mut driver, _dir) = start_driver(config);
+    assert!(driver.shows("Neither PackageKit nor Flatpak is available on this system"));
+    assert!(driver.shows("No Software Available"));
+
+    driver.send(Message::OpenSources);
+    assert!(driver.shows("Flatpak Unavailable"));
+    assert!(driver.shows("Native Repositories Unavailable"));
 }

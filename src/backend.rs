@@ -1,5 +1,6 @@
 pub mod fake;
 pub mod flatpak;
+pub mod flatpak_dl;
 pub mod live;
 pub mod local;
 pub mod packagekit;
@@ -10,8 +11,8 @@ use std::{path::PathBuf, rc::Rc};
 
 use crate::{
     model::{
-        ActiveJob, AppEntry, AppId, BackendError, FlatpakScope, LocalPackageInfo,
-        NativeAvailability, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact, RepoKind,
+        ActiveJob, AppEntry, AppId, BackendAvailability, BackendError, FlatpakScope,
+        LocalPackageInfo, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact, RepoKind,
         RepoSource, RuntimeEntry, SystemPackage,
     },
     settings::AgoraPreferences,
@@ -95,7 +96,8 @@ pub struct CatalogSnapshot {
     pub runtimes: Vec<RuntimeEntry>,
     pub updates: Vec<PendingUpdate>,
     pub repos: Vec<RepoSource>,
-    pub native_availability: NativeAvailability,
+    pub native_availability: BackendAvailability,
+    pub flatpak_availability: BackendAvailability,
     pub offline_state: OfflineUpdateState,
     pub network_online: bool,
     pub last_checked_epoch: Option<i64>,

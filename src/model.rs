@@ -474,16 +474,18 @@ pub struct ActiveJob {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NativeAvailability {
+pub enum BackendAvailability {
     Available,
     Unavailable(String),
 }
 
-impl NativeAvailability {
+impl BackendAvailability {
     pub fn is_available(&self) -> bool {
         matches!(self, Self::Available)
     }
 }
+
+pub type NativeAvailability = BackendAvailability;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum OfflineUpdateState {

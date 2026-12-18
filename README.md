@@ -15,7 +15,7 @@ Software manager for the Meridian desktop. Browse, install, update, and remove a
 
 ## Building
 
-Requires Rust 1.92 or newer, `just`, `pkg-config`, `flatpak-devel`, `appstream-devel`, and `glib2-devel` (plus `desktop-file-utils` and `appstream` CLI for `just check`).
+Requires Rust 1.92 or newer, `just`, `pkg-config`, `appstream-devel`, and `glib2-devel` (plus `desktop-file-utils` and `appstream` CLI for `just check`). PackageKit and `libflatpak.so.0` are both optional at runtime: Agora runs with both backends, native packages only, or Flatpak only.
 
 ```sh
 just build

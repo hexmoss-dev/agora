@@ -44,7 +44,7 @@ pub fn page(app: &Agora, category: Category, filter: SourceFilter, cx: &Context)
         .key(("category", category))
         .title(category_title(category));
 
-    if app.native_availability.is_available() {
+    if app.has_multiple_sources() {
         let choices = [
             tr!("filter-all-sources"),
             tr!("source-flatpak"),

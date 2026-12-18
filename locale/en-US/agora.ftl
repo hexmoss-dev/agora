@@ -71,6 +71,8 @@ banner-offline-ready = { $count ->
 banner-offline-completed = System updates installed successfully
 banner-offline-failed = System updates failed: { $detail }
 banner-native-unavailable = Native package management is unavailable on this system; showing Flatpak software only
+banner-flatpak-unavailable = Flatpak is unavailable on this system; showing system packages only
+banner-no-backends = Neither PackageKit nor Flatpak is available on this system
 
 explore-featured = Featured
 explore-categories = Categories
@@ -183,6 +185,7 @@ local-file-size = File Size
 local-remote-url = Repository URL
 flatpak-install-scope = Installation Scope
 local-native-unavailable = Native package installation is unavailable on this system
+local-flatpak-unavailable = Flatpak is unavailable on this system
 
 dialog-software-sources = Software Sources
 dialog-add-remote = Add Flatpak Remote
@@ -193,6 +196,7 @@ sources-native-section = System Repositories
 sources-no-flatpak-remotes = No Flatpak Remotes Configured
 sources-no-flatpak-remotes-body = Add a remote repository to browse Flatpak applications
 sources-native-unavailable-title = Native Repositories Unavailable
+sources-flatpak-unavailable-title = Flatpak Unavailable
 sources-no-native-repos = No System Repositories Found
 
 remote-name-label = Name

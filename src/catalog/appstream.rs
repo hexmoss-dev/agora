@@ -14,17 +14,22 @@ const MAX_RELEASES_PER_APP: usize = 8;
 const MAX_SCREENSHOTS_PER_APP: usize = 12;
 const PREFERRED_THUMB_WIDTH: u32 = 752;
 
-pub fn load_pool_records() -> Vec<AppStreamRecord> {
+pub fn load_pool_records(load_native: bool, load_flatpak: bool) -> Vec<AppStreamRecord> {
+    if !load_native && !load_flatpak {
+        return Vec::new();
+    }
     let pool = Pool::new();
     if let Some(locale) = active_locale() {
         pool.set_locale(&locale);
     }
-    pool.set_flags(
-        PoolFlags::LOAD_OS_CATALOG
-            | PoolFlags::LOAD_OS_METAINFO
-            | PoolFlags::LOAD_FLATPAK
-            | PoolFlags::RESOLVE_ADDONS,
-    );
+    let mut flags = PoolFlags::RESOLVE_ADDONS;
+    if load_native {
+        flags |= PoolFlags::LOAD_OS_CATALOG | PoolFlags::LOAD_OS_METAINFO;
+    }
+    if load_flatpak {
+        flags |= PoolFlags::LOAD_FLATPAK;
+    }
+    pool.set_flags(flags);
     if let Err(error) = pool.load(libappstream::gio::Cancellable::NONE) {
         tracing::warn!("appstream pool load returned errors: {error}");
     }

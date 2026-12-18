@@ -68,6 +68,7 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
     flatpak_installed: &[FlatpakInstalledState],
     native_installed: &HashMap<String, NativePackageState, S>,
     native_available: bool,
+    flatpak_available: bool,
 ) -> Vec<AppEntry> {
     let fp_by_ref: HashMap<(FlatpakScope, &str), &FlatpakInstalledState> = flatpak_installed
         .iter()
@@ -76,15 +77,22 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
     let mut by_id: HashMap<AppId, AppEntry> = HashMap::new();
 
     for record in records {
-        let origins =
-            build_origins_for_record(&record, &fp_by_ref, native_installed, native_available);
+        let origins = build_origins_for_record(
+            &record,
+            &fp_by_ref,
+            native_installed,
+            native_available,
+            flatpak_available,
+        );
         if origins.is_empty() {
             continue;
         }
         merge_record_into(&mut by_id, record, origins);
     }
 
-    append_orphan_installed_flatpaks(&mut by_id, flatpak_installed);
+    if flatpak_available {
+        append_orphan_installed_flatpaks(&mut by_id, flatpak_installed);
+    }
 
     let mut entries: Vec<AppEntry> = by_id.into_values().collect();
     mark_featured(&mut entries);
@@ -97,10 +105,11 @@ fn build_origins_for_record<S: std::hash::BuildHasher>(
     fp_by_ref: &HashMap<(FlatpakScope, &str), &FlatpakInstalledState>,
     native_installed: &HashMap<String, NativePackageState, S>,
     native_available: bool,
+    flatpak_available: bool,
 ) -> Vec<OriginInfo> {
     let mut origins = Vec::new();
 
-    if let Some(bundle) = &record.flatpak_bundle {
+    if flatpak_available && let Some(bundle) = &record.flatpak_bundle {
         let installed = fp_by_ref
             .get(&(record.scope, bundle.ref_name.as_str()))
             .copied();
@@ -418,7 +427,7 @@ mod tests {
                 size_bytes: Some(1_000_000),
             },
         );
-        let merged = merge_catalog(records, &[], &native, true);
+        let merged = merge_catalog(records, &[], &native, true, true);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].origins.len(), 2);
         assert!(merged[0].is_installed());
@@ -429,7 +438,20 @@ mod tests {
     #[test]
     fn omits_native_origins_when_native_backend_is_unavailable() {
         let records = vec![sample_record("org.example.Demo", false)];
-        let merged = merge_catalog(records, &[], &HashMap::new(), false);
+        let merged = merge_catalog(records, &[], &HashMap::new(), false, true);
         assert_eq!(merged.len(), 0);
+    }
+
+    #[test]
+    fn omits_flatpak_origins_when_flatpak_backend_is_unavailable() {
+        let records = vec![
+            sample_record("org.example.Demo", true),
+            sample_record("org.example.NativeOnly", false),
+        ];
+        let merged = merge_catalog(records, &[], &HashMap::new(), true, false);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id.as_str(), "org.example.NativeOnly");
+        assert!(merged[0].has_source(SourceKind::Native));
+        assert!(!merged[0].has_source(SourceKind::Flatpak));
     }
 }

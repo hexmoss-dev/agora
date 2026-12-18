@@ -66,10 +66,13 @@ dependencies = [
  "async-channel",
  "fluent-syntax",
  "futures-util",
+ "gio",
+ "glib",
  "hex",
  "jiff",
  "libappstream",
- "libflatpak",
+ "libc",
+ "libloading",
  "meridian-config",
  "meridian-desktop",
  "meridian-dirs",
@@ -1553,32 +1556,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "libflatpak"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8893413fbb293f3f608ae24154f28377fc63f3e0ac6e68f53ffd0467deedc25b"
-dependencies = [
- "gio",
- "glib",
- "libc",
- "libflatpak-sys",
-]
-
-[[package]]
-name = "libflatpak-sys"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "828e83dbef64ac0f440c4479f0c96bfa98fdf7f42ca8823b169add41fb7afc23"
-dependencies = [
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "libc",
- "pkg-config",
- "system-deps",
-]
 
 [[package]]
 name = "libloading"

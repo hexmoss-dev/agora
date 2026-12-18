@@ -6,17 +6,18 @@ use std::{
 use crate::{
     backend::{BackendCommand, BackendEvent, BackendHandle, CatalogSnapshot},
     model::{
-        ActiveJob, AppEntry, AppId, AppLinks, BackendError, Category, FlatpakScope, IconSource,
-        JobKind, JobPhase, LocalFileKind, LocalPackageInfo, NativeAvailability, OfflineUpdateState,
-        OriginInfo, OriginKey, PendingUpdate, PermissionItem, PermissionLevel, ReleaseNote,
-        RemovalImpact, RepoKind, RepoSource, RuntimeEntry, Screenshot, SourceKind, SystemPackage,
-        UpdateSeverity,
+        ActiveJob, AppEntry, AppId, AppLinks, BackendAvailability, BackendError, Category,
+        FlatpakScope, IconSource, JobKind, JobPhase, LocalFileKind, LocalPackageInfo,
+        OfflineUpdateState, OriginInfo, OriginKey, PendingUpdate, PermissionItem, PermissionLevel,
+        ReleaseNote, RemovalImpact, RepoKind, RepoSource, RuntimeEntry, Screenshot, SourceKind,
+        SystemPackage, UpdateSeverity,
     },
 };
 
 #[derive(Debug, Clone)]
 pub struct FakeConfig {
-    pub native_availability: NativeAvailability,
+    pub native_availability: BackendAvailability,
+    pub flatpak_availability: BackendAvailability,
     pub offline_state: OfflineUpdateState,
     pub network_online: bool,
     pub fail_next_operation: Option<BackendError>,
@@ -28,7 +29,8 @@ pub struct FakeConfig {
 impl Default for FakeConfig {
     fn default() -> Self {
         Self {
-            native_availability: NativeAvailability::Available,
+            native_availability: BackendAvailability::Available,
+            flatpak_availability: BackendAvailability::Available,
             offline_state: OfflineUpdateState::None,
             network_online: true,
             fail_next_operation: None,
@@ -69,14 +71,20 @@ struct FakeState {
 impl FakeState {
     fn seeded(config: FakeConfig) -> Self {
         let native_available = config.native_availability.is_available();
-        let apps = sample_apps(native_available);
-        let updates = sample_updates(native_available);
-        let repos = sample_repos(native_available);
+        let flatpak_available = config.flatpak_availability.is_available();
+        let apps = sample_apps(native_available, flatpak_available);
+        let updates = sample_updates(native_available, flatpak_available);
+        let repos = sample_repos(native_available, flatpak_available);
+        let runtimes = if flatpak_available {
+            sample_runtimes()
+        } else {
+            Vec::new()
+        };
         Self {
             config,
             apps,
             system_packages: sample_system_packages(),
-            runtimes: sample_runtimes(),
+            runtimes,
             updates,
             repos,
             next_job_id: 1,
@@ -93,6 +101,7 @@ impl FakeState {
             updates: self.updates.clone(),
             repos: self.repos.clone(),
             native_availability: self.config.native_availability.clone(),
+            flatpak_availability: self.config.flatpak_availability.clone(),
             offline_state: self.config.offline_state.clone(),
             network_online: self.config.network_online,
             last_checked_epoch: self.last_checked_epoch,
@@ -588,12 +597,17 @@ fn inspect_fake_local_file(path: &Path) -> Result<LocalPackageInfo, BackendError
     })
 }
 
-fn sample_apps(native_available: bool) -> Vec<AppEntry> {
-    let mut apps = vec![
-        sample_blender(native_available),
-        sample_firefox(native_available),
-        sample_vlc(),
-    ];
+fn sample_apps(native_available: bool, flatpak_available: bool) -> Vec<AppEntry> {
+    let mut apps = Vec::new();
+    if let Some(blender) = sample_blender(native_available, flatpak_available) {
+        apps.push(blender);
+    }
+    if let Some(firefox) = sample_firefox(native_available, flatpak_available) {
+        apps.push(firefox);
+    }
+    if flatpak_available {
+        apps.push(sample_vlc());
+    }
     if native_available {
         apps.push(sample_caret());
     }
@@ -601,38 +615,41 @@ fn sample_apps(native_available: bool) -> Vec<AppEntry> {
     apps
 }
 
-fn sample_blender(native_available: bool) -> AppEntry {
-    let mut origins = vec![OriginInfo {
-        key: OriginKey::Flatpak {
-            scope: FlatpakScope::User,
-            remote: "flathub".to_owned(),
-            ref_name: "app/org.blender.Blender/x86_64/stable".to_owned(),
-        },
-        display_label: "Flatpak (Flathub · User)".to_owned(),
-        installed: false,
-        installed_version: None,
-        available_version: Some("4.3.2".to_owned()),
-        download_size: Some(295_000_000),
-        installed_size: Some(890_000_000),
-        branch: Some("stable".to_owned()),
-        eol_message: None,
-        verified: true,
-        verified_website: Some("blender.org".to_owned()),
-        permissions: vec![
-            PermissionItem {
-                icon: "folder-symbolic".to_owned(),
-                title: "Home Folder Access".to_owned(),
-                subtitle: "Can read and write files in your home folder".to_owned(),
-                level: PermissionLevel::Moderate,
+fn sample_blender(native_available: bool, flatpak_available: bool) -> Option<AppEntry> {
+    let mut origins = Vec::new();
+    if flatpak_available {
+        origins.push(OriginInfo {
+            key: OriginKey::Flatpak {
+                scope: FlatpakScope::User,
+                remote: "flathub".to_owned(),
+                ref_name: "app/org.blender.Blender/x86_64/stable".to_owned(),
             },
-            PermissionItem {
-                icon: "security-high-symbolic".to_owned(),
-                title: "No Network Access".to_owned(),
-                subtitle: "Runs isolated from the network".to_owned(),
-                level: PermissionLevel::Safe,
-            },
-        ],
-    }];
+            display_label: "Flatpak (Flathub · User)".to_owned(),
+            installed: false,
+            installed_version: None,
+            available_version: Some("4.3.2".to_owned()),
+            download_size: Some(295_000_000),
+            installed_size: Some(890_000_000),
+            branch: Some("stable".to_owned()),
+            eol_message: None,
+            verified: true,
+            verified_website: Some("blender.org".to_owned()),
+            permissions: vec![
+                PermissionItem {
+                    icon: "folder-symbolic".to_owned(),
+                    title: "Home Folder Access".to_owned(),
+                    subtitle: "Can read and write files in your home folder".to_owned(),
+                    level: PermissionLevel::Moderate,
+                },
+                PermissionItem {
+                    icon: "security-high-symbolic".to_owned(),
+                    title: "No Network Access".to_owned(),
+                    subtitle: "Runs isolated from the network".to_owned(),
+                    level: PermissionLevel::Safe,
+                },
+            ],
+        });
+    }
     if native_available {
         origins.push(OriginInfo {
             key: OriginKey::Native {
@@ -652,7 +669,10 @@ fn sample_blender(native_available: bool) -> AppEntry {
             permissions: Vec::new(),
         });
     }
-    AppEntry {
+    if origins.is_empty() {
+        return None;
+    }
+    Some(AppEntry {
         id: AppId("org.blender.Blender".to_owned()),
         name: "Blender".to_owned(),
         summary: "Free and open source 3D creation suite".to_owned(),
@@ -684,41 +704,44 @@ fn sample_blender(native_available: bool) -> AppEntry {
         launchable_desktop_id: Some("org.blender.Blender.desktop".to_owned()),
         origins,
         featured: true,
-    }
+    })
 }
 
-fn sample_firefox(native_available: bool) -> AppEntry {
-    let mut origins = vec![OriginInfo {
-        key: OriginKey::Flatpak {
-            scope: FlatpakScope::System,
-            remote: "flathub".to_owned(),
-            ref_name: "app/org.mozilla.firefox/x86_64/stable".to_owned(),
-        },
-        display_label: "Flatpak (Flathub · System)".to_owned(),
-        installed: true,
-        installed_version: Some("134.0".to_owned()),
-        available_version: Some("135.0".to_owned()),
-        download_size: Some(92_000_000),
-        installed_size: Some(285_000_000),
-        branch: Some("stable".to_owned()),
-        eol_message: None,
-        verified: true,
-        verified_website: Some("mozilla.org".to_owned()),
-        permissions: vec![
-            PermissionItem {
-                icon: "network-wired-symbolic".to_owned(),
-                title: "Network Access".to_owned(),
-                subtitle: "Can connect to the internet".to_owned(),
-                level: PermissionLevel::Moderate,
+fn sample_firefox(native_available: bool, flatpak_available: bool) -> Option<AppEntry> {
+    let mut origins = Vec::new();
+    if flatpak_available {
+        origins.push(OriginInfo {
+            key: OriginKey::Flatpak {
+                scope: FlatpakScope::System,
+                remote: "flathub".to_owned(),
+                ref_name: "app/org.mozilla.firefox/x86_64/stable".to_owned(),
             },
-            PermissionItem {
-                icon: "folder-download-symbolic".to_owned(),
-                title: "Downloads Folder".to_owned(),
-                subtitle: "Can read and write files in Downloads".to_owned(),
-                level: PermissionLevel::Safe,
-            },
-        ],
-    }];
+            display_label: "Flatpak (Flathub · System)".to_owned(),
+            installed: true,
+            installed_version: Some("134.0".to_owned()),
+            available_version: Some("135.0".to_owned()),
+            download_size: Some(92_000_000),
+            installed_size: Some(285_000_000),
+            branch: Some("stable".to_owned()),
+            eol_message: None,
+            verified: true,
+            verified_website: Some("mozilla.org".to_owned()),
+            permissions: vec![
+                PermissionItem {
+                    icon: "network-wired-symbolic".to_owned(),
+                    title: "Network Access".to_owned(),
+                    subtitle: "Can connect to the internet".to_owned(),
+                    level: PermissionLevel::Moderate,
+                },
+                PermissionItem {
+                    icon: "folder-download-symbolic".to_owned(),
+                    title: "Downloads Folder".to_owned(),
+                    subtitle: "Can read and write files in Downloads".to_owned(),
+                    level: PermissionLevel::Safe,
+                },
+            ],
+        });
+    }
     if native_available {
         origins.push(OriginInfo {
             key: OriginKey::Native {
@@ -726,8 +749,8 @@ fn sample_firefox(native_available: bool) -> AppEntry {
                 repo: "fedora".to_owned(),
             },
             display_label: "System Package (Fedora)".to_owned(),
-            installed: false,
-            installed_version: None,
+            installed: !flatpak_available,
+            installed_version: (!flatpak_available).then(|| "134.0".to_owned()),
             available_version: Some("135.0".to_owned()),
             download_size: Some(105_000_000),
             installed_size: Some(290_000_000),
@@ -738,7 +761,10 @@ fn sample_firefox(native_available: bool) -> AppEntry {
             permissions: Vec::new(),
         });
     }
-    AppEntry {
+    if origins.is_empty() {
+        return None;
+    }
+    Some(AppEntry {
         id: AppId("org.mozilla.firefox".to_owned()),
         name: "Firefox".to_owned(),
         summary: "Fast, private and safe web browser".to_owned(),
@@ -763,7 +789,7 @@ fn sample_firefox(native_available: bool) -> AppEntry {
         launchable_desktop_id: Some("org.mozilla.firefox.desktop".to_owned()),
         origins,
         featured: true,
-    }
+    })
 }
 
 fn sample_vlc() -> AppEntry {
@@ -841,26 +867,29 @@ fn sample_caret() -> AppEntry {
     }
 }
 
-fn sample_updates(native_available: bool) -> Vec<PendingUpdate> {
-    let mut updates = vec![PendingUpdate {
-        id: "flatpak:org.mozilla.firefox".to_owned(),
-        app_id: Some(AppId("org.mozilla.firefox".to_owned())),
-        origin: OriginKey::Flatpak {
-            scope: FlatpakScope::System,
-            remote: "flathub".to_owned(),
-            ref_name: "app/org.mozilla.firefox/x86_64/stable".to_owned(),
-        },
-        name: "Firefox".to_owned(),
-        summary: "Security fixes and Wayland improvements".to_owned(),
-        icon: IconSource::Themed("firefox".to_owned()),
-        old_version: Some("134.0".to_owned()),
-        new_version: "135.0".to_owned(),
-        download_size: Some(92_000_000),
-        severity: UpdateSeverity::Security,
-        changelog: Some("Addresses memory safety issues and updates codecs.".to_owned()),
-        requires_restart: false,
-        is_runtime: false,
-    }];
+fn sample_updates(native_available: bool, flatpak_available: bool) -> Vec<PendingUpdate> {
+    let mut updates = Vec::new();
+    if flatpak_available {
+        updates.push(PendingUpdate {
+            id: "flatpak:org.mozilla.firefox".to_owned(),
+            app_id: Some(AppId("org.mozilla.firefox".to_owned())),
+            origin: OriginKey::Flatpak {
+                scope: FlatpakScope::System,
+                remote: "flathub".to_owned(),
+                ref_name: "app/org.mozilla.firefox/x86_64/stable".to_owned(),
+            },
+            name: "Firefox".to_owned(),
+            summary: "Security fixes and Wayland improvements".to_owned(),
+            icon: IconSource::Themed("firefox".to_owned()),
+            old_version: Some("134.0".to_owned()),
+            new_version: "135.0".to_owned(),
+            download_size: Some(92_000_000),
+            severity: UpdateSeverity::Security,
+            changelog: Some("Addresses memory safety issues and updates codecs.".to_owned()),
+            requires_restart: false,
+            is_runtime: false,
+        });
+    }
 
     if native_available {
         updates.push(PendingUpdate {
@@ -942,15 +971,18 @@ fn sample_runtimes() -> Vec<RuntimeEntry> {
     ]
 }
 
-fn sample_repos(native_available: bool) -> Vec<RepoSource> {
-    let mut repos = vec![RepoSource {
-        id: "flathub".to_owned(),
-        title: "Flathub".to_owned(),
-        url: Some("https://dl.flathub.org/repo/".to_owned()),
-        description: Some("Central repository of Flatpak applications".to_owned()),
-        enabled: true,
-        kind: RepoKind::Flatpak(FlatpakScope::System),
-    }];
+fn sample_repos(native_available: bool, flatpak_available: bool) -> Vec<RepoSource> {
+    let mut repos = Vec::new();
+    if flatpak_available {
+        repos.push(RepoSource {
+            id: "flathub".to_owned(),
+            title: "Flathub".to_owned(),
+            url: Some("https://dl.flathub.org/repo/".to_owned()),
+            description: Some("Central repository of Flatpak applications".to_owned()),
+            enabled: true,
+            kind: RepoKind::Flatpak(FlatpakScope::System),
+        });
+    }
     if native_available {
         repos.push(RepoSource {
             id: "fedora".to_owned(),

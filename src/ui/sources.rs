@@ -3,7 +3,7 @@ use meridian_toolkit::prelude::*;
 
 use crate::{
     app::{Agora, Message},
-    model::{FlatpakScope, NativeAvailability, RepoKind, RepoSource},
+    model::{BackendAvailability, FlatpakScope, RepoKind, RepoSource},
     tr,
 };
 
@@ -21,36 +21,39 @@ pub fn dialog_view(app: &Agora) -> View<Message> {
 
     let mut blocks: Vec<View<Message>> = Vec::new();
 
-    let flatpak_rows: Vec<View<Message>> = if flatpak_repos.is_empty() {
-        vec![
+    let flatpak_rows: Vec<View<Message>> = match &app.flatpak_availability {
+        BackendAvailability::Unavailable(reason) => vec![
+            list_row(tr!("sources-flatpak-unavailable-title"))
+                .subtitle(reason.clone())
+                .into(),
+        ],
+        BackendAvailability::Available if flatpak_repos.is_empty() => vec![
             list_row(tr!("sources-no-flatpak-remotes"))
                 .subtitle(tr!("sources-no-flatpak-remotes-body"))
                 .into(),
-        ]
-    } else {
-        flatpak_repos.into_iter().map(flatpak_repo_row).collect()
+        ],
+        BackendAvailability::Available => flatpak_repos.into_iter().map(flatpak_repo_row).collect(),
     };
-    blocks.push(
-        section(tr!("sources-flatpak-section"))
-            .suffix(
-                button(tr!("action-add-remote"))
-                    .small()
-                    .on_press(Message::OpenAddRemote),
-            )
-            .rows(flatpak_rows)
-            .into(),
-    );
+    let mut flatpak_section = section(tr!("sources-flatpak-section")).rows(flatpak_rows);
+    if app.flatpak_availability.is_available() {
+        flatpak_section = flatpak_section.suffix(
+            button(tr!("action-add-remote"))
+                .small()
+                .on_press(Message::OpenAddRemote),
+        );
+    }
+    blocks.push(flatpak_section.into());
 
     let native_rows: Vec<View<Message>> = match &app.native_availability {
-        NativeAvailability::Unavailable(reason) => vec![
+        BackendAvailability::Unavailable(reason) => vec![
             list_row(tr!("sources-native-unavailable-title"))
                 .subtitle(reason.clone())
                 .into(),
         ],
-        NativeAvailability::Available if native_repos.is_empty() => {
+        BackendAvailability::Available if native_repos.is_empty() => {
             vec![list_row(tr!("sources-no-native-repos")).into()]
         }
-        NativeAvailability::Available => native_repos.into_iter().map(native_repo_row).collect(),
+        BackendAvailability::Available => native_repos.into_iter().map(native_repo_row).collect(),
     };
     blocks.push(
         section(tr!("sources-native-section"))

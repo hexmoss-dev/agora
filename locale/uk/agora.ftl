@@ -72,6 +72,8 @@ banner-offline-ready = { $count ->
 banner-offline-completed = Системні оновлення успішно встановлено
 banner-offline-failed = Помилка системних оновлень: { $detail }
 banner-native-unavailable = Керування системними пакунками недоступне на цій системі; показано лише програми Flatpak
+banner-flatpak-unavailable = Flatpak недоступний на цій системі; показано лише системні пакунки
+banner-no-backends = На цій системі недоступні ані PackageKit, ані Flatpak
 
 explore-featured = Рекомендовані
 explore-categories = Категорії
@@ -191,6 +193,7 @@ local-file-size = Розмір файлу
 local-remote-url = URL сховища
 flatpak-install-scope = Область встановлення
 local-native-unavailable = Встановлення системних пакунків недоступне на цій системі
+local-flatpak-unavailable = Flatpak недоступний на цій системі
 
 dialog-software-sources = Джерела програм
 dialog-add-remote = Додати сховище Flatpak
@@ -201,6 +204,7 @@ sources-native-section = Системні репозиторії
 sources-no-flatpak-remotes = Сховища Flatpak не налаштовано
 sources-no-flatpak-remotes-body = Додайте сховище, щоб переглядати програми Flatpak
 sources-native-unavailable-title = Системні репозиторії недоступні
+sources-flatpak-unavailable-title = Flatpak недоступний
 sources-no-native-repos = Системні репозиторії не знайдено
 
 remote-name-label = Назва
