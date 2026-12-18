@@ -1,3 +1,5 @@
+use std::hash::Hash;
+
 use meridian_style::DIM;
 use meridian_toolkit::{paint, prelude::*};
 
@@ -98,20 +100,14 @@ pub fn app_card(entry: &AppEntry, preferred: SourceKind, show_source_badge: bool
         .align(Align::Fill, Align::Center)
         .margin(Insets::all(14.0));
 
-    overlay![content]
-        .min_size(0.0, 90.0)
-        .radius(CARD_RADIUS)
-        .background(paint::LIST)
-        .border(1.0, paint::CARD_RIM)
-        .hover_background(paint::LIST_ROW_HOVER)
-        .pressed_background(paint::LIST_ROW_PRESSED)
-        .color_transition(Spring::QUICK)
-        .role(Role::Button)
-        .accessible_name(entry.name.clone())
-        .accessible_description(entry.summary.clone())
-        .on_press(Message::OpenApp(entry.id.clone()))
-        .key(("card", entry.id.as_str().to_owned()))
-        .into()
+    interactive_card(
+        content.into(),
+        90.0,
+        entry.name.clone(),
+        Some(entry.summary.clone()),
+        Message::OpenApp(entry.id.clone()),
+        ("card", entry.id.as_str().to_owned()),
+    )
 }
 
 pub fn category_tile(category: Category, count: usize) -> View<Message> {
@@ -137,18 +133,47 @@ pub fn category_tile(category: Category, count: usize) -> View<Message> {
     .align(Align::Fill, Align::Center)
     .margin(Insets::xy(12.0, 11.0));
 
-    overlay![content]
-        .min_size(0.0, 56.0)
+    interactive_card(
+        content.into(),
+        56.0,
+        title,
+        None,
+        Message::OpenCategory(category),
+        ("category", category),
+    )
+}
+
+fn interactive_card(
+    content: View<Message>,
+    min_height: f32,
+    name: String,
+    description: Option<String>,
+    on_press: Message,
+    key: impl Hash + 'static,
+) -> View<Message> {
+    let mut wash = overlay![content]
+        .min_size(0.0, min_height)
+        .expand()
         .radius(CARD_RADIUS)
-        .background(paint::LIST)
-        .border(1.0, paint::CARD_RIM)
-        .hover_background(paint::LIST_ROW_HOVER)
+        .hover_background(paint::ROW_HOVER)
         .pressed_background(paint::LIST_ROW_PRESSED)
         .color_transition(Spring::QUICK)
         .role(Role::Button)
-        .accessible_name(title)
-        .on_press(Message::OpenCategory(category))
-        .key(("category", category))
+        .accessible_name(name)
+        .on_press(on_press);
+    if let Some(desc) = description {
+        wash = wash.accessible_description(desc);
+    }
+
+    // Keep the resting card surface separate from the translucent hover wash so
+    // color_transition only fades the overlay alpha instead of cross-fading opaque RGBA.
+    overlay![wash]
+        .min_size(0.0, min_height)
+        .radius(CARD_RADIUS)
+        .background(paint::LIST)
+        .border(1.0, paint::CARD_RIM)
+        .clip()
+        .key(key)
         .into()
 }
 
