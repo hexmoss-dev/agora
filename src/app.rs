@@ -1,168 +1,26 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+mod events;
+mod launch;
+mod message;
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use meridian_toolkit::{Display, prelude::*, settings::Settings};
 
+pub use message::{ActiveModal, LaunchError, Message, PushedPage, RootTab};
+
 use crate::{
-    backend::{BackendCommand, BackendEvent, BackendHandle, CatalogSnapshot},
+    backend::{BackendCommand, BackendEvent, BackendHandle},
     catalog::media::validate_external_link,
     model::{
-        APP_ID, ActiveJob, AppEntry, AppId, BackendAvailability, BackendError, Category,
-        FlatpakScope, IconSource, JobPhase, LocalPackageInfo, MAX_SEARCH_APPS,
-        MAX_SEARCH_SYSTEM_PACKAGES, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact,
-        RepoKind, RepoSource, RuntimeEntry, SourceFilter, SourceKind, SystemPackage,
+        APP_ID, ActiveJob, AppEntry, AppId, BackendAvailability, Category, FlatpakScope,
+        IconSource, JobKind, JobPhase, MAX_SEARCH_SYSTEM_PACKAGES, OfflineUpdateState, OriginKey,
+        PendingUpdate, RepoSource, RuntimeEntry, SourceFilter, SourceKind, SystemPackage,
     },
-    settings::{AgoraPreferences, CheckInterval, FlatpakScopeSetting, PreferredSourceSetting},
+    settings::AgoraPreferences,
     tr, ui,
 };
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RootTab {
-    #[default]
-    Explore,
-    Installed,
-    Updates,
-}
-
-impl RootTab {
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Explore => 0,
-            Self::Installed => 1,
-            Self::Updates => 2,
-        }
-    }
-
-    pub const fn from_index(index: usize) -> Self {
-        match index {
-            1 => Self::Installed,
-            2 => Self::Updates,
-            _ => Self::Explore,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PushedPage {
-    Category {
-        category: Category,
-        filter: SourceFilter,
-    },
-    AppDetails {
-        app_id: AppId,
-        selected_origin: Option<OriginKey>,
-        screenshot_index: usize,
-    },
-    LocalFile {
-        info: LocalPackageInfo,
-        flatpak_scope: FlatpakScope,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActiveModal {
-    None,
-    Sources,
-    AddRemote {
-        name: String,
-        url: String,
-        scope: FlatpakScope,
-        error: Option<String>,
-    },
-    Preferences,
-    ConfirmUninstall {
-        impact: RemovalImpact,
-        delete_data: bool,
-    },
-    ConfirmRemoveRemote {
-        name: String,
-        scope: FlatpakScope,
-    },
-    ConfirmOfflineRestart {
-        count: usize,
-    },
-    Lightbox {
-        app_id: AppId,
-        index: usize,
-    },
-}
-
-#[derive(Clone)]
-pub enum Message {
-    Backend(BackendEvent),
-    PrefsChanged(AgoraPreferences),
-    SelectTab(usize),
-    ToggleSearch,
-    EscapeSearch,
-    SearchInput(String),
-    ClearSearch,
-    RunSystemSearch(u64),
-    SetSearchFilter(SourceFilter),
-    SetInstalledFilter(SourceFilter),
-    SetCategoryFilter(SourceFilter),
-    OpenCategory(Category),
-    OpenApp(AppId),
-    OpenAppUri(String),
-    OpenLocalFile(PathBuf),
-    PopTo(usize),
-    SelectOrigin(OriginKey),
-    SelectScreenshot(usize),
-    OpenLightbox(AppId, usize),
-    StepLightbox(isize),
-    LaunchApp(AppId),
-    LaunchFinished(String, Result<(), String>),
-    InstallOrigin {
-        app_id: Option<AppId>,
-        app_name: String,
-        origin: OriginKey,
-    },
-    RequestRemove {
-        app_id: Option<AppId>,
-        app_name: String,
-        origin: OriginKey,
-    },
-    ToggleDeleteData(bool),
-    ConfirmRemove,
-    CancelJob(u64),
-    RefreshUpdates,
-    UpdateItem(String),
-    UpdateAll,
-    UpdateSystemGroup,
-    RequestOfflineRestart,
-    ConfirmOfflineRestart,
-    DismissOfflineResult,
-    RemoveUnusedRuntimes,
-    OpenSources,
-    OpenAddRemote,
-    AddRemoteName(String),
-    AddRemoteUrl(String),
-    AddRemoteScope(FlatpakScope),
-    SubmitAddRemote,
-    ToggleRepo {
-        id: String,
-        kind: RepoKind,
-        enabled: bool,
-    },
-    RequestRemoveRemote {
-        name: String,
-        scope: FlatpakScope,
-    },
-    ConfirmRemoveRemote,
-    SetLocalFileScope(FlatpakScope),
-    InstallLocalFile,
-    OpenPreferences,
-    SetPreferredSource(PreferredSourceSetting),
-    SetFlatpakScope(FlatpakScopeSetting),
-    SetShowSystemPackages(bool),
-    SetAutoCheckUpdates(bool),
-    SetCheckInterval(CheckInterval),
-    SetSkipMetered(bool),
-    SetNativeOfflineUpdates(bool),
-    OpenExternalUrl(String),
-    DismissErrorBanner,
-    CloseModal,
-}
 
 pub struct Agora {
     pub(crate) sender: Sender<Message>,
@@ -179,9 +37,20 @@ pub struct Agora {
     pub(crate) search_query: String,
     pub(crate) search_filter: SourceFilter,
     pub(crate) installed_filter: SourceFilter,
-    pub(crate) apps: Vec<AppEntry>,
+    pub(crate) apps: Vec<Arc<AppEntry>>,
     apps_by_id: HashMap<AppId, usize>,
-    category_counts: Vec<(Category, usize)>,
+    featured_apps: Arc<[Arc<AppEntry>]>,
+    category_counts: Arc<[(Category, usize)]>,
+    category_apps: [Arc<[Arc<AppEntry>]>; Category::ALL.len()],
+    more_apps: Arc<[Arc<AppEntry>]>,
+    installed_apps: Arc<[Arc<AppEntry>]>,
+    search_index: Vec<launch::SearchDoc>,
+    matched_app_indices: Vec<usize>,
+    catalog_rev: u64,
+    runtimes_rev: u64,
+    updates_rev: u64,
+    permissions_rev: u64,
+    jobs_rev: u64,
     pub(crate) runtimes: Vec<RuntimeEntry>,
     pub(crate) updates: Vec<PendingUpdate>,
     pub(crate) repos: Vec<RepoSource>,
@@ -226,7 +95,18 @@ impl Agora {
             installed_filter: SourceFilter::All,
             apps: Vec::new(),
             apps_by_id: HashMap::new(),
-            category_counts: Vec::new(),
+            featured_apps: Arc::from([]),
+            category_counts: Arc::from([]),
+            category_apps: std::array::from_fn(|_| Arc::from([])),
+            more_apps: Arc::from([]),
+            installed_apps: Arc::from([]),
+            search_index: Vec::new(),
+            matched_app_indices: Vec::new(),
+            catalog_rev: 0,
+            runtimes_rev: 0,
+            updates_rev: 0,
+            permissions_rev: 0,
+            jobs_rev: 0,
             runtimes: Vec::new(),
             updates: Vec::new(),
             repos: Vec::new(),
@@ -246,24 +126,29 @@ impl Agora {
         }
     }
 
-    pub fn has_multiple_sources(&self) -> bool {
+    pub const fn has_multiple_sources(&self) -> bool {
         self.native_availability.is_available() && self.flatpak_availability.is_available()
     }
 
     pub fn app_by_id(&self, id: &AppId) -> Option<&AppEntry> {
         let &index = self.apps_by_id.get(id)?;
-        self.apps.get(index)
+        self.apps.get(index).map(Arc::as_ref)
     }
 
-    pub fn is_loading(&self) -> bool {
+    pub fn app_arc_by_id(&self, id: &AppId) -> Option<Arc<AppEntry>> {
+        let &index = self.apps_by_id.get(id)?;
+        self.apps.get(index).cloned()
+    }
+
+    pub const fn is_loading(&self) -> bool {
         self.loading
     }
 
-    pub fn active_tab(&self) -> RootTab {
+    pub const fn active_tab(&self) -> RootTab {
         self.active_tab
     }
 
-    pub fn is_search_open(&self) -> bool {
+    pub const fn is_search_open(&self) -> bool {
         self.search_open
     }
 
@@ -271,15 +156,15 @@ impl Agora {
         &self.search_query
     }
 
-    pub fn stack_depth(&self) -> usize {
+    pub const fn stack_depth(&self) -> usize {
         self.stack.len()
     }
 
-    pub fn modal(&self) -> &ActiveModal {
+    pub const fn modal(&self) -> &ActiveModal {
         &self.modal
     }
 
-    pub fn offline_state(&self) -> &OfflineUpdateState {
+    pub const fn offline_state(&self) -> &OfflineUpdateState {
         &self.offline_state
     }
 
@@ -287,7 +172,13 @@ impl Agora {
         !self.jobs.is_empty()
     }
 
-    pub fn is_system_search_loading(&self) -> bool {
+    pub fn is_removing_unused(&self) -> bool {
+        self.jobs
+            .values()
+            .any(|job| job.kind == JobKind::RemoveUnused)
+    }
+
+    pub const fn is_system_search_loading(&self) -> bool {
         self.system_search_loading
     }
 
@@ -300,11 +191,46 @@ impl Agora {
     }
 
     pub fn job_for_target(&self, target_key: &str) -> Option<&ActiveJob> {
+        if self.jobs.is_empty() {
+            return None;
+        }
         self.jobs.values().find(|job| job.target_key == target_key)
+    }
+
+    pub fn job_for_origin(&self, origin: &OriginKey) -> Option<&ActiveJob> {
+        if self.jobs.is_empty() {
+            return None;
+        }
+        self.job_for_target(&origin.stable_id())
     }
 
     pub fn update_for_origin(&self, origin: &OriginKey) -> Option<&PendingUpdate> {
         self.updates.iter().find(|update| update.origin == *origin)
+    }
+
+    pub fn origin_display_label(&self, app_id: Option<&AppId>, origin: &OriginKey) -> String {
+        if let Some(label) = app_id
+            .and_then(|id| self.app_by_id(id))
+            .and_then(|entry| entry.origin(origin))
+            .map(|info| info.display_label.clone())
+        {
+            return label;
+        }
+        match origin {
+            OriginKey::Flatpak { scope, remote, .. } => tr!(
+                "origin-flatpak-label",
+                remote = crate::catalog::humanize_remote(remote),
+                scope = match scope {
+                    FlatpakScope::User => tr!("scope-user"),
+                    FlatpakScope::System => tr!("scope-system"),
+                }
+            ),
+            OriginKey::Native { repo, .. } if repo.is_empty() => tr!("origin-native-plain"),
+            OriginKey::Native { repo, .. } => tr!(
+                "origin-native-repo",
+                repo = crate::catalog::humanize_remote(repo)
+            ),
+        }
     }
 
     pub fn active_jobs_sorted(&self) -> Vec<&ActiveJob> {
@@ -313,26 +239,17 @@ impl Agora {
         items
     }
 
-    pub fn matching_apps(&self) -> Vec<&AppEntry> {
-        let needle = self.search_query.trim().to_lowercase();
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let mut scored: Vec<(u8, &AppEntry)> = self
-            .apps
-            .iter()
-            .filter(|entry| entry.matches_filter(self.search_filter))
-            .filter_map(|entry| {
-                let rank = search_rank(entry, &needle)?;
-                Some((rank, entry))
-            })
-            .collect();
-        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
-        scored
-            .into_iter()
-            .take(MAX_SEARCH_APPS)
-            .map(|(_, entry)| entry)
-            .collect()
+    pub fn matching_app_indices(&self) -> &[usize] {
+        &self.matched_app_indices
+    }
+
+    pub(super) fn refresh_matched_apps(&mut self) {
+        self.matched_app_indices = launch::compute_matching_apps(
+            &self.apps,
+            &self.search_index,
+            &self.search_query,
+            self.search_filter,
+        );
     }
 
     pub fn filtered_system_packages(&self) -> Vec<&SystemPackage> {
@@ -350,230 +267,86 @@ impl Agora {
             .collect()
     }
 
-    pub fn categories_with_apps(&self) -> &[(Category, usize)] {
-        &self.category_counts
+    pub const fn catalog_rev(&self) -> u64 {
+        self.catalog_rev
     }
 
-    pub fn apps_in_category(&self, category: Category, filter: SourceFilter) -> Vec<&AppEntry> {
-        self.apps
+    pub const fn runtimes_rev(&self) -> u64 {
+        self.runtimes_rev
+    }
+
+    pub const fn updates_rev(&self) -> u64 {
+        self.updates_rev
+    }
+
+    pub const fn permissions_rev(&self) -> u64 {
+        self.permissions_rev
+    }
+
+    pub const fn jobs_rev(&self) -> u64 {
+        self.jobs_rev
+    }
+
+    pub fn featured_apps(&self) -> Arc<[Arc<AppEntry>]> {
+        Arc::clone(&self.featured_apps)
+    }
+
+    pub fn categories_with_apps(&self) -> Arc<[(Category, usize)]> {
+        Arc::clone(&self.category_counts)
+    }
+
+    pub fn more_apps(&self) -> Arc<[Arc<AppEntry>]> {
+        Arc::clone(&self.more_apps)
+    }
+
+    pub fn installed_apps(&self) -> Arc<[Arc<AppEntry>]> {
+        Arc::clone(&self.installed_apps)
+    }
+
+    pub fn apps_in_category(
+        &self,
+        category: Category,
+        filter: SourceFilter,
+    ) -> Arc<[Arc<AppEntry>]> {
+        let Some(pos) = Category::ALL.iter().position(|item| *item == category) else {
+            return Arc::from([]);
+        };
+        if filter == SourceFilter::All {
+            return Arc::clone(&self.category_apps[pos]);
+        }
+        self.category_apps[pos]
             .iter()
-            .filter(|entry| entry.categories.contains(&category) && entry.matches_filter(filter))
-            .collect()
-    }
-
-    fn apply_snapshot(&mut self, snapshot: CatalogSnapshot) {
-        self.loading = false;
-        self.checking_updates = false;
-        self.apps = snapshot.apps;
-        self.apps_by_id = self
-            .apps
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.id.clone(), index))
-            .collect();
-        self.category_counts = compute_category_counts(&self.apps);
-        self.runtimes = snapshot.runtimes;
-        self.updates = snapshot.updates;
-        self.repos = snapshot.repos;
-        self.native_availability = snapshot.native_availability;
-        self.flatpak_availability = snapshot.flatpak_availability;
-        self.notify_backend_availability_once();
-        self.offline_state = snapshot.offline_state;
-        self.network_online = snapshot.network_online;
-        self.last_checked_epoch = snapshot.last_checked_epoch;
-        if let Some(pending_uri) = self.pending_app_uri.take() {
-            self.open_app_uri(&pending_uri);
-        }
-    }
-
-    fn handle_backend_event(&mut self, event: BackendEvent) {
-        match event {
-            BackendEvent::CatalogLoaded(snapshot) => self.apply_snapshot(*snapshot),
-            BackendEvent::UpdatesRefreshed {
-                updates,
-                offline_state,
-                last_checked_epoch,
-            } => {
-                self.checking_updates = false;
-                self.updates = updates;
-                self.offline_state = offline_state;
-                self.last_checked_epoch = Some(last_checked_epoch);
-            }
-            BackendEvent::SystemSearchResults {
-                generation,
-                packages,
-            } => {
-                if generation == self.search_generation {
-                    self.system_search_loading = false;
-                    self.system_search_results = packages;
-                }
-            }
-            BackendEvent::RemovalSimulated(Ok(impact)) => {
-                self.modal = ActiveModal::ConfirmUninstall {
-                    impact,
-                    delete_data: false,
-                };
-            }
-            BackendEvent::RemovalSimulated(Err(error))
-            | BackendEvent::LocalFileInspected(Err(error))
-            | BackendEvent::NoticeError(error) => self.report_error(&error),
-            BackendEvent::JobUpdated(job) => {
-                self.jobs.insert(job.id, job);
-            }
-            BackendEvent::JobFinished { job_id, outcome } => {
-                self.jobs.remove(&job_id);
-                match outcome {
-                    Ok(text) => self.sender.toast(text),
-                    Err(BackendError::Canceled) => {
-                        self.sender.toast(tr!("toast-operation-canceled"));
-                    }
-                    Err(error) => self.report_error(&error),
-                }
-            }
-            BackendEvent::ReposUpdated(repos) => {
-                self.repos = repos;
-                if matches!(self.modal, ActiveModal::AddRemote { .. }) {
-                    self.modal = ActiveModal::Sources;
-                    self.sender.toast(tr!("toast-sources-updated"));
-                }
-            }
-            BackendEvent::LocalFileInspected(Ok(info)) => {
-                let scope = FlatpakScope::from(self.prefs.flatpak_scope);
-                self.stack.push(PushedPage::LocalFile {
-                    info,
-                    flatpak_scope: scope,
-                });
-            }
-            BackendEvent::MediaCached {
-                app_id,
-                screenshot_index,
-                full_resolution,
-                path,
-            } => {
-                self.apply_cached_media(&app_id, screenshot_index, full_resolution, path);
-            }
-            BackendEvent::MediaFailed {
-                app_id,
-                screenshot_index,
-                ..
-            } => {
-                self.mark_media_failed(&app_id, screenshot_index);
-            }
-            BackendEvent::OfflineRebootResult(Ok(())) => {
-                self.modal = ActiveModal::None;
-                self.sender.toast(tr!("toast-restarting-for-updates"));
-            }
-            BackendEvent::OfflineRebootResult(Err(error)) => {
-                self.modal = ActiveModal::None;
-                self.report_error(&error);
-            }
-            BackendEvent::NetworkOnlineChanged(online) => {
-                self.network_online = online;
-            }
-        }
-    }
-
-    fn notify_backend_availability_once(&mut self) {
-        let native_missing = !self.native_availability.is_available();
-        let flatpak_missing = !self.flatpak_availability.is_available();
-        let mut seen_native = self.prefs.seen_native_unavailable;
-        let mut seen_flatpak = self.prefs.seen_flatpak_unavailable;
-
-        if !native_missing {
-            seen_native = false;
-        }
-        if !flatpak_missing {
-            seen_flatpak = false;
-        }
-
-        if native_missing && flatpak_missing {
-            if !(seen_native && seen_flatpak) {
-                self.sender.toast(tr!("banner-no-backends"));
-                seen_native = true;
-                seen_flatpak = true;
-            }
-        } else if native_missing && !seen_native {
-            self.sender.toast(tr!("banner-native-unavailable"));
-            seen_native = true;
-        } else if flatpak_missing && !seen_flatpak {
-            self.sender.toast(tr!("banner-flatpak-unavailable"));
-            seen_flatpak = true;
-        }
-
-        if seen_native != self.prefs.seen_native_unavailable
-            || seen_flatpak != self.prefs.seen_flatpak_unavailable
-        {
-            self.change_prefs(move |prefs| {
-                prefs.seen_native_unavailable = seen_native;
-                prefs.seen_flatpak_unavailable = seen_flatpak;
-            });
-        }
-    }
-
-    fn apply_cached_media(
-        &mut self,
-        app_id: &AppId,
-        screenshot_index: Option<usize>,
-        full_resolution: bool,
-        path: PathBuf,
-    ) {
-        let Some(&app_index) = self.apps_by_id.get(app_id) else {
-            return;
-        };
-        let Some(app) = self.apps.get_mut(app_index) else {
-            return;
-        };
-        match screenshot_index {
-            None => app.icon = crate::model::IconSource::LocalFile(path),
-            Some(index) => {
-                if let Some(shot) = app.screenshots.get_mut(index) {
-                    shot.load_failed = false;
-                    if full_resolution {
-                        shot.cached_full = Some(path);
-                    } else {
-                        shot.cached_thumbnail = Some(path);
-                    }
-                }
-            }
-        }
-    }
-
-    fn mark_media_failed(&mut self, app_id: &AppId, screenshot_index: Option<usize>) {
-        let Some(&app_index) = self.apps_by_id.get(app_id) else {
-            return;
-        };
-        if let Some(index) = screenshot_index
-            && let Some(app) = self.apps.get_mut(app_index)
-            && let Some(shot) = app.screenshots.get_mut(index)
-            && shot.display_path().is_none()
-        {
-            shot.load_failed = true;
-        }
-    }
-
-    fn report_error(&mut self, error: &BackendError) {
-        if matches!(error, BackendError::AuthorizationDenied) {
-            self.sender.toast(tr!("toast-auth-canceled"));
-            return;
-        }
-        let message = error.to_string();
-        if let ActiveModal::AddRemote { error: err, .. } = &mut self.modal {
-            *err = Some(message);
-            return;
-        }
-        self.error_banner = Some(message);
+            .filter(|entry| entry.matches_filter(filter))
+            .cloned()
+            .collect::<Vec<_>>()
+            .into()
     }
 
     fn open_app(&mut self, app_id: &AppId) {
         let preferred = SourceKind::from(self.prefs.preferred_source);
-        let (selected_origin, screenshot_count, needs_remote_icon) =
-            self.app_by_id(app_id).map_or((None, 0, false), |entry| {
+        let preferred_scope = FlatpakScope::from(self.prefs.flatpak_scope);
+        let (selected_origin, uncached_shots, needs_remote_icon, fetch_perms) = self
+            .app_by_id(app_id)
+            .map_or((None, Vec::new(), false, None), |entry| {
+                let origin = entry.default_origin(preferred, preferred_scope);
+                let shots: Vec<usize> = entry
+                    .screenshots
+                    .iter()
+                    .enumerate()
+                    .take(2)
+                    .filter(|(_, shot)| shot.display_path().is_none() && !shot.load_failed)
+                    .map(|(index, _)| index)
+                    .collect();
+                let perms_target = origin
+                    .filter(|info| {
+                        info.key.source_kind() == SourceKind::Flatpak && info.permissions.is_none()
+                    })
+                    .map(|info| (info.key.clone(), info.installed));
                 (
-                    entry
-                        .default_origin(preferred)
-                        .map(|origin| origin.key.clone()),
-                    entry.screenshots.len(),
+                    origin.map(|info| info.key.clone()),
+                    shots,
                     matches!(entry.icon, IconSource::RemoteUrl(_)),
+                    perms_target,
                 )
             });
         self.stack.push(PushedPage::AppDetails {
@@ -588,16 +361,23 @@ impl Agora {
                 full_resolution: false,
             });
         }
-        for index in 0..screenshot_count.min(2) {
+        for index in uncached_shots {
             self.backend.send(BackendCommand::FetchMedia {
                 app_id: app_id.clone(),
                 screenshot_index: Some(index),
                 full_resolution: false,
             });
         }
+        if let Some((origin, installed)) = fetch_perms {
+            self.backend.send(BackendCommand::FetchPermissions {
+                app_id: app_id.clone(),
+                origin,
+                installed,
+            });
+        }
     }
 
-    fn open_app_uri(&mut self, raw: &str) {
+    pub(super) fn open_app_uri(&mut self, raw: &str) {
         if self.loading {
             self.pending_app_uri = Some(raw.to_owned());
             return;
@@ -630,6 +410,7 @@ impl Agora {
     fn update_search_query(&mut self, next: String) {
         self.search_query = next;
         self.search_generation = self.search_generation.wrapping_add(1);
+        self.refresh_matched_apps();
         let generation = self.search_generation;
         if self.search_query.trim().is_empty() {
             self.search_timer = None;
@@ -646,7 +427,7 @@ impl Agora {
         }
     }
 
-    fn change_prefs(
+    pub(super) fn change_prefs(
         &mut self,
         update: impl FnOnce(&mut AgoraPreferences) + Clone + Send + 'static,
     ) {
@@ -736,51 +517,38 @@ impl Agora {
     fn handle_details(&mut self, message: Message) -> Option<Message> {
         match message {
             Message::SelectOrigin(origin) => {
-                if let Some(PushedPage::AppDetails {
-                    selected_origin, ..
+                let maybe_fetch = if let Some(PushedPage::AppDetails {
+                    app_id,
+                    selected_origin,
+                    ..
                 }) = self.stack.last_mut()
                 {
-                    *selected_origin = Some(origin);
+                    *selected_origin = Some(origin.clone());
+                    Some(app_id.clone())
+                } else {
+                    None
+                };
+                if let Some(app_id) = maybe_fetch
+                    && origin.source_kind() == SourceKind::Flatpak
+                    && let Some(info) = self
+                        .app_by_id(&app_id)
+                        .and_then(|entry| entry.origin(&origin))
+                    && info.permissions.is_none()
+                {
+                    self.backend.send(BackendCommand::FetchPermissions {
+                        app_id,
+                        origin,
+                        installed: info.installed,
+                    });
                 }
                 None
             }
             Message::SelectScreenshot(index) => {
-                if let Some(PushedPage::AppDetails {
-                    app_id,
-                    screenshot_index,
-                    ..
-                }) = self.stack.last_mut()
-                {
-                    *screenshot_index = index;
-                    let id = app_id.clone();
-                    let total = self
-                        .app_by_id(&id)
-                        .map_or(0, |entry| entry.screenshots.len());
-                    self.backend.send(BackendCommand::FetchMedia {
-                        app_id: id.clone(),
-                        screenshot_index: Some(index),
-                        full_resolution: false,
-                    });
-                    if index + 1 < total {
-                        self.backend.send(BackendCommand::FetchMedia {
-                            app_id: id,
-                            screenshot_index: Some(index + 1),
-                            full_resolution: false,
-                        });
-                    }
-                }
+                self.select_screenshot(index);
                 None
             }
             Message::OpenLightbox(app_id, index) => {
-                self.modal = ActiveModal::Lightbox {
-                    app_id: app_id.clone(),
-                    index,
-                };
-                self.backend.send(BackendCommand::FetchMedia {
-                    app_id,
-                    screenshot_index: Some(index),
-                    full_resolution: true,
-                });
+                self.open_lightbox(app_id, index);
                 None
             }
             Message::StepLightbox(delta) => {
@@ -802,6 +570,55 @@ impl Agora {
         }
     }
 
+    fn select_screenshot(&mut self, index: usize) {
+        let Some(PushedPage::AppDetails {
+            app_id,
+            screenshot_index,
+            ..
+        }) = self.stack.last_mut()
+        else {
+            return;
+        };
+        *screenshot_index = index;
+        let id = app_id.clone();
+        let to_fetch: Vec<usize> = self.app_by_id(&id).map_or_else(Vec::new, |entry| {
+            [index, index + 1]
+                .into_iter()
+                .filter(|&slot| {
+                    entry
+                        .screenshots
+                        .get(slot)
+                        .is_some_and(|shot| shot.display_path().is_none() && !shot.load_failed)
+                })
+                .collect()
+        });
+        for slot in to_fetch {
+            self.backend.send(BackendCommand::FetchMedia {
+                app_id: id.clone(),
+                screenshot_index: Some(slot),
+                full_resolution: false,
+            });
+        }
+    }
+
+    fn open_lightbox(&mut self, app_id: AppId, index: usize) {
+        let needs_full = self
+            .app_by_id(&app_id)
+            .and_then(|entry| entry.screenshots.get(index))
+            .is_some_and(|shot| shot.cached_full.is_none() && !shot.load_failed);
+        self.modal = ActiveModal::Lightbox {
+            app_id: app_id.clone(),
+            index,
+        };
+        if needs_full {
+            self.backend.send(BackendCommand::FetchMedia {
+                app_id,
+                screenshot_index: Some(index),
+                full_resolution: true,
+            });
+        }
+    }
+
     fn launch_installed_app(&self, app_id: &AppId) {
         let Some(app) = self.app_by_id(app_id) else {
             return;
@@ -814,7 +631,7 @@ impl Agora {
             .and_then(|display| display.activation_token(Some(app.id.as_str())));
         self.sender
             .spawn(async move {
-                let outcome = launch_desktop_entry(desktop_id, token).await;
+                let outcome = launch::launch_desktop_entry(desktop_id, token).await;
                 Message::LaunchFinished(name, outcome)
             })
             .detach();
@@ -834,16 +651,11 @@ impl Agora {
         let next = index
             .checked_add_signed(delta)
             .map_or(0, |val| val.min(len - 1));
+        if next == *index {
+            return;
+        }
         let id = app_id.clone();
-        self.modal = ActiveModal::Lightbox {
-            app_id: id.clone(),
-            index: next,
-        };
-        self.backend.send(BackendCommand::FetchMedia {
-            app_id: id,
-            screenshot_index: Some(next),
-            full_resolution: true,
-        });
+        self.open_lightbox(id, next);
     }
 
     fn handle_jobs(&mut self, message: Message) -> Option<Message> {
@@ -896,8 +708,11 @@ impl Agora {
             Message::CancelJob(job_id) => {
                 if let Some(job) = self.jobs.get_mut(&job_id)
                     && job.allow_cancel
+                    && job.phase != JobPhase::Canceling
                 {
                     job.phase = JobPhase::Canceling;
+                    job.allow_cancel = false;
+                    self.jobs_rev = self.jobs_rev.wrapping_add(1);
                     self.backend.send(BackendCommand::CancelJob { job_id });
                 }
                 None
@@ -910,12 +725,16 @@ impl Agora {
         match message {
             Message::RefreshUpdates => {
                 self.checking_updates = true;
+                self.updates_rev = self.updates_rev.wrapping_add(1);
                 self.backend
                     .send(BackendCommand::RefreshUpdates { force: true });
                 None
             }
             Message::UpdateItem(update_id) => {
-                self.backend.send(BackendCommand::UpdateItem { update_id });
+                self.backend.send(BackendCommand::UpdateItem {
+                    update_id,
+                    native_offline: self.prefs.native_offline_updates,
+                });
                 None
             }
             Message::UpdateAll => {
@@ -942,11 +761,14 @@ impl Agora {
             }
             Message::DismissOfflineResult => {
                 self.offline_state = OfflineUpdateState::None;
+                self.updates_rev = self.updates_rev.wrapping_add(1);
                 self.backend.send(BackendCommand::DismissOfflineResult);
                 None
             }
             Message::RemoveUnusedRuntimes => {
-                self.backend.send(BackendCommand::RemoveUnusedRuntimes);
+                if !self.is_removing_unused() {
+                    self.backend.send(BackendCommand::RemoveUnusedRuntimes);
+                }
                 None
             }
             other => Some(other),
@@ -1027,7 +849,10 @@ impl Agora {
         match message {
             Message::Backend(event) => self.handle_backend_event(event),
             Message::PrefsChanged(prefs) => self.prefs = prefs,
-            Message::SetSearchFilter(filter) => self.search_filter = filter,
+            Message::SetSearchFilter(filter) => {
+                self.search_filter = filter;
+                self.refresh_matched_apps();
+            }
             Message::SetInstalledFilter(filter) => self.installed_filter = filter,
             Message::SetCategoryFilter(filter) => {
                 if let Some(PushedPage::Category {
@@ -1153,62 +978,4 @@ fn listen_backend_events(key: BackendEventsKey, sender: Sender<Message>) -> meri
 
 pub fn default_settings() -> Settings {
     Settings::of(APP_ID)
-}
-
-fn compute_category_counts(apps: &[AppEntry]) -> Vec<(Category, usize)> {
-    let mut counts = [0_usize; Category::ALL.len()];
-    for entry in apps {
-        for category in &entry.categories {
-            if let Some(pos) = Category::ALL.iter().position(|item| item == category) {
-                counts[pos] += 1;
-            }
-        }
-    }
-    Category::ALL
-        .into_iter()
-        .zip(counts)
-        .filter(|(_, count)| *count > 0)
-        .collect()
-}
-
-async fn launch_desktop_entry(desktop_id: String, token: Option<String>) -> Result<(), String> {
-    let entry = meridian_loop::off_thread(move || meridian_desktop::apps::find(&desktop_id))
-        .await
-        .map_err(|_| "desktop lookup worker panicked".to_owned())?
-        .ok_or_else(|| "application desktop entry not found".to_owned())?;
-    let bus = meridian_loop::bus::session().await.ok();
-    let launch_cfg = meridian_desktop::launch::Launch {
-        token,
-        bus: bus.as_ref(),
-        scope: true,
-        ..meridian_desktop::launch::Launch::default()
-    };
-    meridian_desktop::launch::launch(&entry, &[], &launch_cfg)
-        .await
-        .map(drop)
-        .map_err(|err| err.to_string())
-}
-
-fn search_rank(entry: &AppEntry, needle: &str) -> Option<u8> {
-    let name = entry.name.to_lowercase();
-    if name == needle {
-        return Some(0);
-    }
-    if name.starts_with(needle) {
-        return Some(1);
-    }
-    if name.contains(needle) {
-        return Some(2);
-    }
-    if entry.summary.to_lowercase().contains(needle) {
-        return Some(3);
-    }
-    if entry.id.as_str().to_lowercase().contains(needle) {
-        return Some(4);
-    }
-    entry
-        .developer
-        .as_deref()
-        .is_some_and(|dev| dev.to_lowercase().contains(needle))
-        .then_some(5)
 }

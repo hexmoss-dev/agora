@@ -70,7 +70,8 @@ banner-offline-ready = { $count ->
 }
 banner-offline-completed = System updates installed successfully
 banner-offline-failed = System updates failed: { $detail }
-banner-native-unavailable = Native package management is unavailable on this system; showing Flatpak software only
+offline-update-failed-fallback = Offline update did not complete
+banner-native-unavailable = System package management is unavailable on this system; showing Flatpak software only
 banner-flatpak-unavailable = Flatpak is unavailable on this system; showing system packages only
 banner-no-backends = Neither PackageKit nor Flatpak is available on this system
 
@@ -162,6 +163,43 @@ permissions-unsandboxed-title = Unsandboxed
 permissions-unsandboxed-body = Installed as a system package with full access to your files and hardware
 permissions-sandboxed-title = Sandboxed
 permissions-sandboxed-body = Runs in an isolated Flatpak sandbox with no extra permissions
+permissions-unknown-title = Permissions Not Loaded
+permissions-unknown-body = Sandbox permissions could not be verified before installation
+
+perm-host-fs-title = Full File System Access
+perm-host-fs-body = Can read and modify files anywhere on the system
+perm-host-fs-ro-title = Read-Only File System Access
+perm-host-fs-ro-body = Can read files anywhere on the system
+perm-home-fs-title = Home Folder Access
+perm-home-fs-body = Can read and write files inside your home folder
+perm-home-fs-ro-title = Read-Only Home Folder Access
+perm-home-fs-ro-body = Can read files inside your home folder
+perm-custom-fs-title = Specific Folder Access
+perm-custom-fs-ro-title = Read-Only Folder Access
+perm-sensitive-fs-title = Sensitive Folder Access
+perm-network-title = Network Access
+perm-network-body = Can connect to the internet and local network
+perm-x11-title = Legacy X11 Windowing
+perm-x11-body = Uses X11 directly without Wayland display isolation
+perm-dbus-all-title = Unrestricted D-Bus Access
+perm-dbus-all-body = Can talk to arbitrary system or session services
+perm-audio-title = Audio Access
+perm-audio-body = Can play or record sound
+perm-devices-all-title = Full Device Access
+perm-devices-all-body = Can access cameras, input controllers, and USB devices
+perm-gpu-title = GPU Acceleration
+perm-gpu-body = Uses hardware graphics rendering
+perm-devel-title = Debugging and Process Tracing
+perm-devel-body = Can attach debuggers and inspect other sandboxed processes
+perm-host-exec-title = Host Command Execution
+perm-host-exec-body = Can run commands outside the sandbox via Flatpak session helper
+perm-session-bus-title = Session Service Access
+perm-system-bus-title = System Service Access
+
+origin-flatpak-label = Flatpak ({ $remote } · { $scope })
+origin-native-plain = System Package
+origin-native-repo = System Package ({ $repo })
+age-rating-all = All Ages
 
 detail-version = Version
 detail-download-size = Download Size
@@ -185,8 +223,11 @@ local-file-path = File
 local-file-size = File Size
 local-remote-url = Repository URL
 flatpak-install-scope = Installation Scope
-local-native-unavailable = Native package installation is unavailable on this system
+local-native-unavailable = System package installation is unavailable on this system
 local-flatpak-unavailable = Flatpak is unavailable on this system
+local-busy-wait = Wait for current operations to finish
+local-bundle-origin = Origin: { $origin }
+local-package-fallback = Package
 
 dialog-software-sources = Software Sources
 dialog-add-remote = Add Flatpak Remote
@@ -196,13 +237,14 @@ sources-flatpak-section = Flatpak Remotes
 sources-native-section = System Repositories
 sources-no-flatpak-remotes = No Flatpak Remotes Configured
 sources-no-flatpak-remotes-body = Add a remote repository to browse Flatpak applications
-sources-native-unavailable-title = Native Repositories Unavailable
+sources-native-unavailable-title = System Repositories Unavailable
 sources-flatpak-unavailable-title = Flatpak Unavailable
 sources-no-native-repos = No System Repositories Found
 
 remote-name-label = Name
 remote-url-label = Repository URL
 remote-url-hint = Enter a remote name and an https:// repository URL
+remote-name-invalid = Remote name may contain only letters, digits, '.', '-', and '_'
 
 pref-page-general = General
 pref-page-updates = Updates
@@ -222,7 +264,7 @@ pref-check-interval-disabled = Enable automatic checks to change the interval
 pref-skip-metered = Skip Metered Connections
 pref-skip-metered-desc = Avoid automatic checks over cellular or metered networks
 pref-native-offline = Install System Updates Offline
-pref-native-offline-desc = Download native updates and install them safely during restart
+pref-native-offline-desc = Download system updates and install them safely during restart
 interval-6h = Every 6 Hours
 interval-daily = Daily
 interval-weekly = Weekly
@@ -232,10 +274,17 @@ job-authorizing = Waiting for authorization…
 job-canceling = Canceling…
 job-working = Working…
 job-cannot-cancel = Cannot cancel during this step
+job-flatpak-updates = Flatpak Updates
+job-flatpak-system-updates = Flatpak System Updates
+job-unused-runtimes = Unused Runtimes
+error-partial-update-failed = { $count ->
+    [one] 1 update failed: { $detail }
+   *[other] { $count } updates failed: { $detail }
+}
 
 alert-uninstall-title = Uninstall { $name }?
-alert-uninstall-body = You can reinstall this application at any time.
-alert-uninstall-dependents = Removing this package will also remove dependent packages: { $packages }.
+alert-uninstall-body-source = This removes { $source }. You can reinstall this application at any time.
+alert-uninstall-dependents-source = Removing { $source } will also remove dependent packages: { $packages }.
 uninstall-delete-data = Delete application data and settings
 alert-remove-remote-title = Remove { $name }?
 alert-remove-remote-body = Applications from this remote will stop receiving updates.
@@ -252,6 +301,13 @@ toast-restarting-for-updates = Restarting to install updates…
 toast-app-not-found = Could not find application { $id }
 toast-launch-failed = Could not open { $name }
 toast-invalid-link = Blocked link with unsupported scheme
+toast-installed = { $name } installed
+toast-uninstalled = { $name } uninstalled
+toast-updated = { $name } updated
+toast-already-up-to-date = { $name } is already up to date
+toast-unused-removed = Unused runtimes removed
+toast-offline-ready = System updates ready to install on restart
+toast-remote-added = { $name } added
 
 size-bytes = { $count ->
     [one] 1 byte

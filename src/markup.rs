@@ -14,6 +14,7 @@ pub struct MarkupSpan {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    pub link: Option<String>,
 }
 
 impl MarkupSpan {
@@ -23,6 +24,7 @@ impl MarkupSpan {
             bold: false,
             italic: false,
             code: false,
+            link: None,
         }
     }
 }
@@ -109,6 +111,9 @@ fn append_spans(runs: &mut Vec<RichRun>, spans: &[MarkupSpan]) {
         if span.code {
             run = run.code();
         }
+        if let Some(href) = &span.link {
+            run = run.link(href.clone());
+        }
         runs.push(run);
     }
 }
@@ -162,35 +167,51 @@ fn collect_list_items(list_node: Node<'_, '_>) -> Vec<Vec<MarkupSpan>> {
 
 fn collect_inline_spans(node: Node<'_, '_>) -> Vec<MarkupSpan> {
     let mut spans = Vec::new();
-    walk_inline(node, false, false, false, &mut spans);
+    walk_inline(node, &InlineStyle::default(), &mut spans);
     trim_span_edges(&mut spans);
     spans
 }
 
-fn walk_inline(
-    node: Node<'_, '_>,
+#[derive(Default, Clone)]
+struct InlineStyle {
     bold: bool,
     italic: bool,
     code: bool,
-    out: &mut Vec<MarkupSpan>,
-) {
+    link: Option<String>,
+}
+
+fn walk_inline(node: Node<'_, '_>, style: &InlineStyle, out: &mut Vec<MarkupSpan>) {
     for child in node.children() {
         if child.is_text() {
             let text = collapse_whitespace_preserving_edges(child.text().unwrap_or_default());
             if !text.is_empty() {
                 out.push(MarkupSpan {
                     text,
-                    bold,
-                    italic,
-                    code,
+                    bold: style.bold,
+                    italic: style.italic,
+                    code: style.code,
+                    link: style.link.clone(),
                 });
             }
         } else if child.is_element() {
             let tag = child.tag_name().name();
-            let next_bold = bold || matches!(tag, "strong" | "b");
-            let next_italic = italic || matches!(tag, "em" | "i");
-            let next_code = code || tag == "code";
-            walk_inline(child, next_bold, next_italic, next_code, out);
+            let link = if tag == "a" {
+                child
+                    .attribute("href")
+                    .map(str::trim)
+                    .filter(|href| !href.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| style.link.clone())
+            } else {
+                style.link.clone()
+            };
+            let next = InlineStyle {
+                bold: style.bold || matches!(tag, "strong" | "b"),
+                italic: style.italic || matches!(tag, "em" | "i"),
+                code: style.code || tag == "code",
+                link,
+            };
+            walk_inline(child, &next, out);
         }
     }
 }
@@ -245,7 +266,7 @@ mod tests {
 
     #[test]
     fn parses_paragraphs_lists_and_inline_styles() {
-        let xml = "<p>Fast <em>native</em> viewer with <code>Vulkan</code>.</p>\
+        let xml = "<p>Fast <em>native</em> viewer with <code>Vulkan</code> and <a href=\"https://example.org\">docs</a>.</p>\
                    <ul><li>First item</li><li><strong>Bold</strong> item</li></ul>\
                    <ol><li>Step one</li><li>Step two</li></ol>";
         let blocks = parse_appstream_markup(xml);
@@ -255,6 +276,11 @@ mod tests {
         };
         assert!(spans.iter().any(|s| s.italic && s.text == "native"));
         assert!(spans.iter().any(|s| s.code && s.text == "Vulkan"));
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.text == "docs" && s.link.as_deref() == Some("https://example.org"))
+        );
         let MarkupBlock::BulletList(bullets) = &blocks[1] else {
             panic!("expected bullet list");
         };

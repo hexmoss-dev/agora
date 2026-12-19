@@ -65,12 +65,13 @@ badge-verified = Проверено
 
 banner-offline = Нет подключения. Подключитесь к интернету для проверки обновлений и установки программ
 banner-offline-ready = { $count ->
-    [one] 1 системное обновление готово к установке при перезагрузке
+    [one] { $count } системное обновление готово к установке при перезагрузке
     [few] { $count } системных обновления готовы к установке при перезагрузке
    *[other] { $count } системных обновлений готовы к установке при перезагрузке
 }
 banner-offline-completed = Системные обновления успешно установлены
 banner-offline-failed = Ошибка системных обновлений: { $detail }
+offline-update-failed-fallback = Офлайн-обновление не завершилось
 banner-native-unavailable = Управление системными пакетами недоступно на этой системе; показаны только приложения Flatpak
 banner-flatpak-unavailable = Flatpak недоступен на этой системе; показаны только системные пакеты
 banner-no-backends = На этой системе недоступны ни PackageKit, ни Flatpak
@@ -90,7 +91,7 @@ cat-science = Наука
 cat-system = Система
 cat-utilities = Утилиты
 category-app-count = { $count ->
-    [one] 1 приложение
+    [one] { $count } приложение
     [few] { $count } приложения
    *[other] { $count } приложений
 }
@@ -108,12 +109,12 @@ installed-active-jobs = Активные операции
 installed-applications = Установленные приложения
 installed-runtimes = Среды и дополнения
 runtimes-summary = { $count ->
-    [one] 1 общая среда или дополнение
+    [one] { $count } общая среда или дополнение
     [few] { $count } общие среды и дополнения
    *[other] { $count } общих сред и дополнений
 }
 runtimes-unused-title = { $count ->
-    [one] 1 неиспользуемая среда
+    [one] { $count } неиспользуемая среда
     [few] { $count } неиспользуемые среды
    *[other] { $count } неиспользуемых сред
 }
@@ -125,22 +126,22 @@ updates-available-heading = Доступны обновления
 updates-applications = Обновления приложений
 updates-system-group = Системные обновления
 updates-summary-count = { $count ->
-    [one] Готово 1 обновление
+    [one] Готово { $count } обновление
     [few] Готовы { $count } обновления
    *[other] Готово { $count } обновлений
 }
 updates-summary-size = { $count ->
-    [one] Готово 1 обновление · { $size }
+    [one] Готово { $count } обновление · { $size }
     [few] Готовы { $count } обновления · { $size }
    *[other] Готово { $count } обновлений · { $size }
 }
 updates-system-summary = { $count ->
-    [one] 1 системный пакет
+    [one] { $count } системный пакет
     [few] { $count } системных пакета
    *[other] { $count } системных пакетов
 }
 updates-system-summary-size = { $count ->
-    [one] 1 системный пакет · { $size }
+    [one] { $count } системный пакет · { $size }
     [few] { $count } системных пакета · { $size }
    *[other] { $count } системных пакетов · { $size }
 }
@@ -170,6 +171,43 @@ permissions-unsandboxed-title = Без песочницы
 permissions-unsandboxed-body = Устанавливается как системный пакет с полным доступом к файлам и устройствам
 permissions-sandboxed-title = В песочнице
 permissions-sandboxed-body = Работает в изолированной песочнице Flatpak без дополнительных разрешений
+permissions-unknown-title = Разрешения не загружены
+permissions-unknown-body = Разрешения песочницы не удалось проверить до установки
+
+perm-host-fs-title = Полный доступ к файловой системе
+perm-host-fs-body = Может читать и изменять файлы в любом месте системы
+perm-host-fs-ro-title = Доступ к файловой системе только для чтения
+perm-host-fs-ro-body = Может читать файлы в любом месте системы
+perm-home-fs-title = Доступ к домашней папке
+perm-home-fs-body = Может читать и изменять файлы в домашней папке
+perm-home-fs-ro-title = Доступ к домашней папке только для чтения
+perm-home-fs-ro-body = Может читать файлы в домашней папке
+perm-custom-fs-title = Доступ к отдельным папкам
+perm-custom-fs-ro-title = Доступ к папкам только для чтения
+perm-sensitive-fs-title = Доступ к чувствительным папкам
+perm-network-title = Доступ к сети
+perm-network-body = Может подключаться к интернету и локальной сети
+perm-x11-title = Устаревшая система окон X11
+perm-x11-body = Использует X11 напрямую без изоляции дисплея Wayland
+perm-dbus-all-title = Неограниченный доступ к D-Bus
+perm-dbus-all-body = Может обращаться к произвольным системным и сеансовым службам
+perm-audio-title = Доступ к звуку
+perm-audio-body = Может воспроизводить или записывать звук
+perm-devices-all-title = Полный доступ к устройствам
+perm-devices-all-body = Имеет доступ к камерам, контроллерам ввода и USB-устройствам
+perm-gpu-title = Аппаратное ускорение GPU
+perm-gpu-body = Использует аппаратную отрисовку графики
+perm-devel-title = Отладка и трассировка процессов
+perm-devel-body = Может подключать отладчики и инспектировать другие процессы в песочнице
+perm-host-exec-title = Выполнение команд на хосте
+perm-host-exec-body = Может запускать команды вне песочницы через службу сеанса Flatpak
+perm-session-bus-title = Доступ к службам сеанса
+perm-system-bus-title = Доступ к системным службам
+
+origin-flatpak-label = Flatpak ({ $remote } · { $scope })
+origin-native-plain = Системный пакет
+origin-native-repo = Системный пакет ({ $repo })
+age-rating-all = Для всех возрастов
 
 detail-version = Версия
 detail-download-size = Размер загрузки
@@ -195,6 +233,9 @@ local-remote-url = URL репозитория
 flatpak-install-scope = Область установки
 local-native-unavailable = Установка системных пакетов недоступна на этой системе
 local-flatpak-unavailable = Flatpak недоступен на этой системе
+local-busy-wait = Дождитесь завершения текущих операций
+local-bundle-origin = Источник: { $origin }
+local-package-fallback = Пакет
 
 dialog-software-sources = Источники программ
 dialog-add-remote = Добавить репозиторий Flatpak
@@ -211,6 +252,7 @@ sources-no-native-repos = Системные репозитории не най�
 remote-name-label = Название
 remote-url-label = URL репозитория
 remote-url-hint = Введите название репозитория и адрес https://
+remote-name-invalid = Название репозитория может содержать только латинские буквы, цифры, «.», «-» и «_»
 
 pref-page-general = Основные
 pref-page-updates = Обновления
@@ -240,16 +282,24 @@ job-authorizing = Ожидание авторизации…
 job-canceling = Отмена…
 job-working = Выполнение…
 job-cannot-cancel = На этом этапе отмена невозможна
+job-flatpak-updates = Обновления Flatpak
+job-flatpak-system-updates = Системные обновления Flatpak
+job-unused-runtimes = Неиспользуемые среды
+error-partial-update-failed = { $count ->
+    [one] Не удалось установить { $count } обновление: { $detail }
+    [few] Не удалось установить { $count } обновления: { $detail }
+   *[other] Не удалось установить { $count } обновлений: { $detail }
+}
 
 alert-uninstall-title = Удалить { $name }?
-alert-uninstall-body = Вы сможете установить это приложение повторно в любое время.
-alert-uninstall-dependents = Удаление этого пакета также удалит зависимые пакеты: { $packages }.
+alert-uninstall-body-source = Будет удалено: { $source }. Вы сможете установить это приложение повторно в любое время.
+alert-uninstall-dependents-source = Удаление { $source } также удалит зависимые пакеты: { $packages }.
 uninstall-delete-data = Удалить данные и настройки приложения
 alert-remove-remote-title = Удалить { $name }?
 alert-remove-remote-body = Приложения из этого репозитория перестанут получать обновления.
 alert-restart-title = Перезагрузить и установить обновления?
 alert-restart-body = { $count ->
-    [one] Компьютер перезагрузится для установки 1 подготовленного системного обновления.
+    [one] Компьютер перезагрузится для установки { $count } подготовленного системного обновления.
     [few] Компьютер перезагрузится для установки { $count } подготовленных системных обновлений.
    *[other] Компьютер перезагрузится для установки { $count } подготовленных системных обновлений.
 }
@@ -261,9 +311,16 @@ toast-restarting-for-updates = Перезагрузка для установк�
 toast-app-not-found = Приложение { $id } не найдено
 toast-launch-failed = Не удалось открыть { $name }
 toast-invalid-link = Заблокирована ссылка с неподдерживаемой схемой
+toast-installed = { $name } установлено
+toast-uninstalled = { $name } удалено
+toast-updated = { $name } обновлено
+toast-already-up-to-date = { $name } уже имеет последнюю версию
+toast-unused-removed = Неиспользуемые среды удалены
+toast-offline-ready = Системные обновления готовы к установке при перезагрузке
+toast-remote-added = { $name } добавлено
 
 size-bytes = { $count ->
-    [one] 1 байт
+    [one] { $count } байт
     [few] { $count } байта
    *[other] { $count } байтов
 }
@@ -273,12 +330,12 @@ size-gb = { $value } ГБ
 
 notification-updates-title = Доступны обновления программ
 notification-updates-body = { $count ->
-    [one] Доступно 1 обновление для установки.
+    [one] Доступно { $count } обновление для установки.
     [few] Доступны { $count } обновления для установки.
    *[other] Доступно { $count } обновлений для установки.
 }
 notification-updates-security-body = { $count ->
-    [one] Готово 1 обновление, включая обновления безопасности ({ $security }).
+    [one] Готово { $count } обновление, включая обновления безопасности ({ $security }).
     [few] Готовы { $count } обновления, включая обновления безопасности ({ $security }).
    *[other] Готово { $count } обновлений, включая обновления безопасности ({ $security }).
 }

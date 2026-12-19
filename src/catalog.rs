@@ -1,11 +1,18 @@
 pub mod appstream;
+pub mod cache;
 pub mod media;
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use crate::model::{
-    AppEntry, AppId, AppLinks, Category, FlatpakScope, IconSource, OriginInfo, OriginKey,
-    PermissionItem, ReleaseNote, Screenshot, SourceKind,
+use crate::{
+    model::{
+        AppEntry, AppId, AppLinks, Category, FlatpakScope, IconSource, OriginInfo, OriginKey,
+        PermissionItem, ReleaseNote, Screenshot, SourceKind,
+    },
+    tr,
 };
 
 #[derive(Debug, Clone)]
@@ -26,6 +33,7 @@ pub struct AppStreamRecord {
     pub launchable_desktop_id: Option<String>,
     pub flatpak_bundle: Option<FlatpakBundleRef>,
     pub native_pkgnames: Vec<String>,
+    pub inferred_pkgnames: Vec<String>,
     pub origin_name: String,
     pub scope: FlatpakScope,
     pub verified: bool,
@@ -52,7 +60,7 @@ pub struct FlatpakInstalledState {
     pub version: Option<String>,
     pub installed_size: u64,
     pub eol: Option<String>,
-    pub permissions: Vec<PermissionItem>,
+    pub permissions: Option<Vec<PermissionItem>>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,10 +75,11 @@ pub struct NativePackageState {
 pub fn merge_catalog<S: std::hash::BuildHasher>(
     records: Vec<AppStreamRecord>,
     flatpak_installed: &[FlatpakInstalledState],
+    flatpak_remotes: &[(FlatpakScope, String)],
     native_installed: &HashMap<String, NativePackageState, S>,
     native_available: bool,
     flatpak_available: bool,
-) -> Vec<AppEntry> {
+) -> Vec<Arc<AppEntry>> {
     let fp_by_ref: HashMap<(FlatpakScope, &str), &FlatpakInstalledState> = flatpak_installed
         .iter()
         .map(|item| ((item.scope, item.ref_name.as_str()), item))
@@ -81,6 +90,7 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
         let origins = build_origins_for_record(
             &record,
             &fp_by_ref,
+            flatpak_remotes,
             native_installed,
             native_available,
             flatpak_available,
@@ -124,7 +134,191 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
     let mut entries: Vec<AppEntry> = by_key.into_values().collect();
     mark_featured(&mut entries);
     entries.sort_by_key(|entry| entry.name.to_lowercase());
-    entries
+    entries.into_iter().map(Arc::new).collect()
+}
+
+pub fn reconcile_installed_state<S: std::hash::BuildHasher>(
+    apps: &mut Vec<Arc<AppEntry>>,
+    flatpak_installed: &[FlatpakInstalledState],
+    native_installed: &HashMap<String, NativePackageState, S>,
+    flatpak_available: bool,
+) {
+    let fp_by_ref: HashMap<(FlatpakScope, &str), (usize, &FlatpakInstalledState)> =
+        flatpak_installed
+            .iter()
+            .enumerate()
+            .map(|(index, item)| ((item.scope, item.ref_name.as_str()), (index, item)))
+            .collect();
+    let mut matched_fp: HashSet<usize> = HashSet::new();
+
+    for entry_arc in apps.iter_mut() {
+        let mut needs_update = false;
+        for origin in &entry_arc.origins {
+            match &origin.key {
+                OriginKey::Flatpak {
+                    scope, ref_name, ..
+                } => {
+                    let state = fp_by_ref
+                        .get(&(*scope, ref_name.as_str()))
+                        .map(|&(idx, item)| {
+                            matched_fp.insert(idx);
+                            item
+                        });
+                    if origin_differs_from_flatpak(origin, state) {
+                        needs_update = true;
+                    }
+                }
+                OriginKey::Native { package_name, .. } => {
+                    if origin_differs_from_native(origin, native_installed.get(package_name)) {
+                        needs_update = true;
+                    }
+                }
+            }
+        }
+        if !needs_update {
+            continue;
+        }
+        let entry = Arc::make_mut(entry_arc);
+        for origin in &mut entry.origins {
+            match &origin.key {
+                OriginKey::Flatpak {
+                    scope, ref_name, ..
+                } => {
+                    let state = fp_by_ref
+                        .get(&(*scope, ref_name.as_str()))
+                        .map(|&(_, item)| item);
+                    apply_flatpak_state(origin, state);
+                }
+                OriginKey::Native { package_name, .. } => {
+                    apply_native_state(origin, native_installed.get(package_name));
+                }
+            }
+        }
+    }
+
+    if !flatpak_available {
+        return;
+    }
+    let mut appended = false;
+    for (index, item) in flatpak_installed.iter().enumerate() {
+        if matched_fp.contains(&index) {
+            continue;
+        }
+        let origin = installed_flatpak_origin(item);
+        if let Some(existing) = apps
+            .iter_mut()
+            .find(|entry| entry.id.as_str().eq_ignore_ascii_case(item.app_id.as_str()))
+        {
+            Arc::make_mut(existing).merge_origin(origin);
+        } else {
+            apps.push(Arc::new(orphan_flatpak_entry(item, origin)));
+            appended = true;
+        }
+    }
+    if appended {
+        apps.sort_by_key(|entry| entry.name.to_lowercase());
+    }
+}
+
+fn origin_differs_from_flatpak(origin: &OriginInfo, state: Option<&FlatpakInstalledState>) -> bool {
+    match state {
+        Some(item) => {
+            !origin.installed
+                || origin.installed_version != item.version
+                || origin.installed_size != Some(item.installed_size)
+                || (item.eol.is_some() && origin.eol_message != item.eol)
+        }
+        None => origin.installed || origin.installed_version.is_some(),
+    }
+}
+
+fn apply_flatpak_state(origin: &mut OriginInfo, state: Option<&FlatpakInstalledState>) {
+    if let Some(item) = state {
+        origin.installed = true;
+        origin.installed_version.clone_from(&item.version);
+        origin.installed_size = Some(item.installed_size);
+        if item.eol.is_some() {
+            origin.eol_message.clone_from(&item.eol);
+        }
+        if origin.permissions.is_none() && item.permissions.is_some() {
+            origin.permissions.clone_from(&item.permissions);
+        }
+    } else {
+        origin.installed = false;
+        origin.installed_version = None;
+        origin.installed_size = None;
+    }
+}
+
+fn origin_differs_from_native(origin: &OriginInfo, state: Option<&NativePackageState>) -> bool {
+    let installed = state.is_some_and(|item| item.installed);
+    let version = state
+        .filter(|item| item.installed)
+        .map(|item| item.version.as_str());
+    origin.installed != installed || origin.installed_version.as_deref() != version
+}
+
+fn apply_native_state(origin: &mut OriginInfo, state: Option<&NativePackageState>) {
+    if let Some(item) = state
+        && item.installed
+    {
+        origin.installed = true;
+        origin.installed_version = Some(item.version.clone());
+        if origin.available_version.is_none() {
+            origin.available_version = Some(item.version.clone());
+        }
+    } else {
+        origin.installed = false;
+        origin.installed_version = None;
+    }
+}
+
+fn installed_flatpak_origin(item: &FlatpakInstalledState) -> OriginInfo {
+    OriginInfo {
+        key: OriginKey::Flatpak {
+            scope: item.scope,
+            remote: item.remote.clone(),
+            ref_name: item.ref_name.clone(),
+        },
+        display_label: tr!(
+            "origin-flatpak-label",
+            remote = humanize_remote(&item.remote),
+            scope = match item.scope {
+                FlatpakScope::User => tr!("scope-user"),
+                FlatpakScope::System => tr!("scope-system"),
+            }
+        ),
+        installed: true,
+        installed_version: item.version.clone(),
+        available_version: item.version.clone(),
+        download_size: None,
+        installed_size: Some(item.installed_size),
+        branch: Some(item.branch.clone()),
+        eol_message: item.eol.clone(),
+        verified: false,
+        verified_website: None,
+        permissions: item.permissions.clone(),
+    }
+}
+
+fn orphan_flatpak_entry(item: &FlatpakInstalledState, origin: OriginInfo) -> AppEntry {
+    AppEntry {
+        id: item.app_id.clone(),
+        name: item.name.clone(),
+        summary: item.summary.clone(),
+        description_markup: String::new(),
+        developer: None,
+        license: None,
+        age_rating: None,
+        categories: Vec::new(),
+        icon: IconSource::Themed(item.app_id.as_str().to_owned()),
+        screenshots: Vec::new(),
+        releases: Vec::new(),
+        links: AppLinks::default(),
+        launchable_desktop_id: Some(format!("{}.desktop", item.app_id)),
+        origins: vec![origin],
+        featured: false,
+    }
 }
 
 struct DisjointSet {
@@ -230,9 +424,43 @@ fn register_aliases(
     }
 }
 
+fn resolve_flatpak_remote(
+    scope: FlatpakScope,
+    raw_remote: &str,
+    installed_remote: Option<&str>,
+    configured_remotes: &[(FlatpakScope, String)],
+) -> String {
+    if let Some(remote) = installed_remote.filter(|r| !r.is_empty()) {
+        return remote.to_owned();
+    }
+    let scope_remotes: Vec<&str> = configured_remotes
+        .iter()
+        .filter(|(s, _)| *s == scope)
+        .map(|(_, id)| id.as_str())
+        .collect();
+    if !raw_remote.is_empty()
+        && !raw_remote.eq_ignore_ascii_case("flatpak")
+        && (scope_remotes.is_empty() || scope_remotes.contains(&raw_remote))
+    {
+        return raw_remote.to_owned();
+    }
+    if scope_remotes.contains(&"flathub") {
+        return "flathub".to_owned();
+    }
+    if let Some(&first) = scope_remotes.first() {
+        return first.to_owned();
+    }
+    if !raw_remote.is_empty() && !raw_remote.eq_ignore_ascii_case("flatpak") {
+        raw_remote.to_owned()
+    } else {
+        "flathub".to_owned()
+    }
+}
+
 fn build_origins_for_record<S: std::hash::BuildHasher>(
     record: &AppStreamRecord,
     fp_by_ref: &HashMap<(FlatpakScope, &str), &FlatpakInstalledState>,
+    flatpak_remotes: &[(FlatpakScope, String)],
     native_installed: &HashMap<String, NativePackageState, S>,
     native_available: bool,
     flatpak_available: bool,
@@ -243,18 +471,28 @@ fn build_origins_for_record<S: std::hash::BuildHasher>(
         let installed = fp_by_ref
             .get(&(record.scope, bundle.ref_name.as_str()))
             .copied();
-        let remote_title = humanize_remote(&bundle.remote);
+        let resolved_remote = resolve_flatpak_remote(
+            record.scope,
+            &bundle.remote,
+            installed.map(|item| item.remote.as_str()),
+            flatpak_remotes,
+        );
+        let remote_title = humanize_remote(&resolved_remote);
         let scope_label = match record.scope {
-            FlatpakScope::User => "User",
-            FlatpakScope::System => "System",
+            FlatpakScope::User => tr!("scope-user"),
+            FlatpakScope::System => tr!("scope-system"),
         };
         origins.push(OriginInfo {
             key: OriginKey::Flatpak {
                 scope: record.scope,
-                remote: bundle.remote.clone(),
+                remote: resolved_remote,
                 ref_name: bundle.ref_name.clone(),
             },
-            display_label: format!("Flatpak ({remote_title} · {scope_label})"),
+            display_label: tr!(
+                "origin-flatpak-label",
+                remote = remote_title,
+                scope = scope_label
+            ),
             installed: installed.is_some(),
             installed_version: installed.and_then(|item| item.version.clone()),
             available_version: record
@@ -270,45 +508,51 @@ fn build_origins_for_record<S: std::hash::BuildHasher>(
                 .or_else(|| record.eol_date.clone()),
             verified: record.verified,
             verified_website: record.verified_website.clone(),
-            permissions: installed
-                .map(|item| item.permissions.clone())
-                .unwrap_or_default(),
+            permissions: installed.and_then(|item| item.permissions.clone()),
         });
-    } else if native_available && let Some(pkg_name) = record.native_pkgnames.first() {
-        let installed = native_installed.get(pkg_name);
-        let repo = installed
-            .map(|item| item.repo.clone())
-            .filter(|repo| !repo.is_empty())
-            .unwrap_or_else(|| record.origin_name.clone());
-        let repo_label = if repo.is_empty() {
-            "System Package".to_owned()
-        } else {
-            format!("System Package ({})", humanize_remote(&repo))
-        };
-        origins.push(OriginInfo {
-            key: OriginKey::Native {
-                package_name: pkg_name.clone(),
-                repo,
-            },
-            display_label: repo_label,
-            installed: installed.is_some_and(|item| item.installed),
-            installed_version: installed
-                .filter(|item| item.installed)
-                .map(|item| item.version.clone()),
-            available_version: installed.map(|item| item.version.clone()).or_else(|| {
-                record
-                    .releases
-                    .first()
-                    .map(|release| release.version.clone())
-            }),
-            download_size: None,
-            installed_size: installed.and_then(|item| item.size_bytes),
-            branch: None,
-            eol_message: record.eol_date.clone(),
-            verified: false,
-            verified_website: None,
-            permissions: Vec::new(),
+    } else if native_available {
+        let pkg_name = record.native_pkgnames.first().or_else(|| {
+            record
+                .inferred_pkgnames
+                .iter()
+                .find(|candidate| native_installed.contains_key(candidate.as_str()))
         });
+        if let Some(pkg_name) = pkg_name {
+            let installed = native_installed.get(pkg_name);
+            let repo = installed
+                .map(|item| item.repo.clone())
+                .filter(|repo| !repo.is_empty())
+                .unwrap_or_else(|| record.origin_name.clone());
+            let repo_label = if repo.is_empty() || repo == "os" {
+                tr!("origin-native-plain")
+            } else {
+                tr!("origin-native-repo", repo = humanize_remote(&repo))
+            };
+            origins.push(OriginInfo {
+                key: OriginKey::Native {
+                    package_name: pkg_name.clone(),
+                    repo,
+                },
+                display_label: repo_label,
+                installed: installed.is_some_and(|item| item.installed),
+                installed_version: installed
+                    .filter(|item| item.installed)
+                    .map(|item| item.version.clone()),
+                available_version: installed.map(|item| item.version.clone()).or_else(|| {
+                    record
+                        .releases
+                        .first()
+                        .map(|release| release.version.clone())
+                }),
+                download_size: None,
+                installed_size: installed.and_then(|item| item.size_bytes),
+                branch: None,
+                eol_message: record.eol_date.clone(),
+                verified: false,
+                verified_website: None,
+                permissions: Some(Vec::new()),
+            });
+        }
     }
 
     origins
@@ -387,83 +631,58 @@ fn append_orphan_installed_flatpaks(
     installed: &[FlatpakInstalledState],
 ) {
     for item in installed {
-        let origin = OriginInfo {
-            key: OriginKey::Flatpak {
-                scope: item.scope,
-                remote: item.remote.clone(),
-                ref_name: item.ref_name.clone(),
-            },
-            display_label: format!(
-                "Flatpak ({} · {})",
-                humanize_remote(&item.remote),
-                match item.scope {
-                    FlatpakScope::User => "User",
-                    FlatpakScope::System => "System",
-                }
-            ),
-            installed: true,
-            installed_version: item.version.clone(),
-            available_version: item.version.clone(),
-            download_size: None,
-            installed_size: Some(item.installed_size),
-            branch: Some(item.branch.clone()),
-            eol_message: item.eol.clone(),
-            verified: false,
-            verified_website: None,
-            permissions: item.permissions.clone(),
-        };
-
+        let origin = installed_flatpak_origin(item);
         let lower = item.app_id.as_str().to_ascii_lowercase();
         let target_key = alias_index.get(&lower).cloned().unwrap_or(lower);
         if let Some(existing) = by_key.get_mut(&target_key) {
             existing.merge_origin(origin);
         } else {
-            by_key.insert(
-                target_key,
-                AppEntry {
-                    id: item.app_id.clone(),
-                    name: item.name.clone(),
-                    summary: item.summary.clone(),
-                    description_markup: String::new(),
-                    developer: None,
-                    license: None,
-                    age_rating: None,
-                    categories: Vec::new(),
-                    icon: IconSource::Themed(item.app_id.as_str().to_owned()),
-                    screenshots: Vec::new(),
-                    releases: Vec::new(),
-                    links: AppLinks::default(),
-                    launchable_desktop_id: Some(format!("{}.desktop", item.app_id)),
-                    origins: vec![origin],
-                    featured: false,
-                },
-            );
+            by_key.insert(target_key, orphan_flatpak_entry(item, origin));
         }
     }
 }
 
 fn mark_featured(entries: &mut [AppEntry]) {
-    let mut ranked: Vec<(usize, u32)> = entries
+    let mut ranked: Vec<(usize, u32, &str, u64)> = entries
         .iter()
         .enumerate()
-        .map(|(index, entry)| (index, quality_score(entry)))
-        .filter(|(_, score)| *score >= 3)
+        .map(|(index, entry)| {
+            let latest_date = entry
+                .releases
+                .first()
+                .and_then(|rel| rel.date.as_deref())
+                .unwrap_or("");
+            (
+                index,
+                quality_score(entry),
+                latest_date,
+                stable_mix(entry.id.as_str()),
+            )
+        })
+        .filter(|(_, score, _, _)| *score >= 3)
         .collect();
     ranked.sort_by(|a, b| {
         b.1.cmp(&a.1)
-            .then_with(|| entries[a.0].name.cmp(&entries[b.0].name))
+            .then_with(|| b.2.cmp(a.2))
+            .then_with(|| a.3.cmp(&b.3))
     });
+    let ranked_indices: Vec<usize> = ranked.into_iter().map(|(index, ..)| index).collect();
 
     let mut picked = 0_usize;
     let mut per_category: HashMap<Category, usize> = HashMap::new();
-    for &(index, _) in &ranked {
+    let mut seen_names: HashSet<String> = HashSet::new();
+    for &index in &ranked_indices {
         if picked >= 6 {
             break;
         }
         let primary = entries[index].categories.first().copied();
         if let Some(cat) = primary
-            && per_category.get(&cat).copied().unwrap_or(0) >= 2
+            && per_category.get(&cat).copied().unwrap_or(0) >= 1
         {
+            continue;
+        }
+        let lower_name = entries[index].name.to_lowercase();
+        if !seen_names.insert(lower_name) {
             continue;
         }
         entries[index].featured = true;
@@ -473,7 +692,7 @@ fn mark_featured(entries: &mut [AppEntry]) {
         }
     }
     if picked < 6 {
-        for (index, _) in ranked {
+        for index in ranked_indices {
             if picked >= 6 {
                 break;
             }
@@ -483,6 +702,15 @@ fn mark_featured(entries: &mut [AppEntry]) {
             }
         }
     }
+}
+
+pub(crate) fn stable_mix(id: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 fn quality_score(entry: &AppEntry) -> u32 {
@@ -511,12 +739,23 @@ fn quality_score(entry: &AppEntry) -> u32 {
 pub fn humanize_remote(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return "System".to_owned();
+        return tr!("source-native");
+    }
+    if let Some(rest) = trimmed.strip_prefix("copr:") {
+        let parts: Vec<&str> = rest.split(':').filter(|part| !part.is_empty()).collect();
+        if parts.len() >= 3 {
+            let owner = parts[parts.len() - 2];
+            let project = parts[parts.len() - 1];
+            return format!("COPR ({owner}/{project})");
+        }
+        if parts.len() == 2 {
+            return format!("COPR ({}/{})", parts[0], parts[1]);
+        }
     }
     let mut chars = trimmed.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => "System".to_owned(),
+        None => tr!("source-native"),
     }
 }
 
@@ -554,6 +793,7 @@ mod tests {
             } else {
                 vec!["demo".to_owned()]
             },
+            inferred_pkgnames: Vec::new(),
             origin_name: if flatpak {
                 "flathub".to_owned()
             } else {
@@ -583,7 +823,7 @@ mod tests {
                 size_bytes: Some(1_000_000),
             },
         );
-        let merged = merge_catalog(records, &[], &native, true, true);
+        let merged = merge_catalog(records, &[], &[], &native, true, true);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].origins.len(), 2);
         assert!(merged[0].is_installed());
@@ -594,7 +834,7 @@ mod tests {
     #[test]
     fn omits_native_origins_when_native_backend_is_unavailable() {
         let records = vec![sample_record("org.example.Demo", false)];
-        let merged = merge_catalog(records, &[], &HashMap::new(), false, true);
+        let merged = merge_catalog(records, &[], &[], &HashMap::new(), false, true);
         assert_eq!(merged.len(), 0);
     }
 
@@ -604,7 +844,7 @@ mod tests {
             sample_record("org.example.Demo", true),
             sample_record("org.example.NativeOnly", false),
         ];
-        let merged = merge_catalog(records, &[], &HashMap::new(), true, false);
+        let merged = merge_catalog(records, &[], &[], &HashMap::new(), true, false);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].id.as_str(), "org.example.NativeOnly");
         assert!(merged[0].has_source(SourceKind::Native));
@@ -632,6 +872,7 @@ mod tests {
         let merged = merge_catalog(
             vec![legacy, modern, case_variant],
             &[],
+            &[],
             &HashMap::new(),
             true,
             false,
@@ -653,7 +894,96 @@ mod tests {
         calc.native_pkgnames = vec!["libreoffice-core".to_owned()];
         calc.launchable_desktop_id = Some("libreoffice-calc.desktop".to_owned());
 
-        let merged = merge_catalog(vec![writer, calc], &[], &HashMap::new(), true, false);
+        let merged = merge_catalog(vec![writer, calc], &[], &[], &HashMap::new(), true, false);
         assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn resolves_generic_flatpak_origin_and_matches_installed_metainfo_apps() {
+        let mut fp = sample_record("org.example.Game", true);
+        fp.scope = FlatpakScope::System;
+        if let Some(bundle) = fp.flatpak_bundle.as_mut() {
+            bundle.remote = "flatpak".to_owned();
+        }
+
+        let mut metainfo = sample_record("io.github.meridian_de.spiral", false);
+        metainfo.name = "Spiral".to_owned();
+        metainfo.native_pkgnames.clear();
+        metainfo.inferred_pkgnames = vec!["spiral".to_owned()];
+        metainfo.origin_name = "os".to_owned();
+
+        let mut native = HashMap::new();
+        native.insert(
+            "spiral".to_owned(),
+            NativePackageState {
+                package_name: "spiral".to_owned(),
+                version: "0.25.1".to_owned(),
+                repo: "copr:copr.fedorainfracloud.org:sachesi:meridian".to_owned(),
+                installed: true,
+                size_bytes: None,
+            },
+        );
+        let remotes = vec![(FlatpakScope::System, "flathub".to_owned())];
+        let merged = merge_catalog(vec![fp, metainfo], &[], &remotes, &native, true, true);
+        assert_eq!(merged.len(), 2);
+
+        let game = merged
+            .iter()
+            .find(|a| a.id.as_str() == "org.example.Game")
+            .expect("flatpak game");
+        assert!(matches!(
+            &game.origins[0].key,
+            OriginKey::Flatpak { remote, .. } if remote == "flathub"
+        ));
+
+        let spiral = merged
+            .iter()
+            .find(|a| a.id.as_str() == "io.github.meridian_de.spiral")
+            .expect("metainfo app matched");
+        assert!(spiral.is_installed());
+        assert_eq!(
+            spiral.origins[0].display_label,
+            tr!("origin-native-repo", repo = "COPR (sachesi/meridian)")
+        );
+    }
+
+    #[test]
+    fn reconciles_installed_state_in_place_without_remaking_catalog() {
+        let records = vec![
+            sample_record("org.example.Demo", false),
+            sample_record("org.example.Demo", true),
+        ];
+        let mut apps = merge_catalog(records, &[], &[], &HashMap::new(), true, true);
+        assert!(!apps[0].is_installed());
+
+        let mut native = HashMap::new();
+        native.insert(
+            "demo".to_owned(),
+            NativePackageState {
+                package_name: "demo".to_owned(),
+                version: "2.1".to_owned(),
+                repo: "fedora".to_owned(),
+                installed: true,
+                size_bytes: None,
+            },
+        );
+        let fp = vec![FlatpakInstalledState {
+            app_id: AppId("org.example.Demo".to_owned()),
+            name: "Demo".to_owned(),
+            summary: String::new(),
+            scope: FlatpakScope::User,
+            remote: "flathub".to_owned(),
+            ref_name: "app/org.example.Demo/x86_64/stable".to_owned(),
+            branch: "stable".to_owned(),
+            version: Some("2.0".to_owned()),
+            installed_size: 5000,
+            eol: None,
+            permissions: None,
+        }];
+        reconcile_installed_state(&mut apps, &fp, &native, true);
+        assert!(apps[0].origins.iter().all(|o| o.installed));
+
+        reconcile_installed_state(&mut apps, &[], &HashMap::new(), true);
+        assert!(!apps[0].is_installed());
     }
 }

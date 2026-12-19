@@ -2,10 +2,7 @@ use std::process::ExitCode;
 
 use agora::{
     app::{Agora, Message, default_settings},
-    backend::{
-        fake::{FakeConfig, spawn_fake_backend},
-        live::spawn_live_backend,
-    },
+    backend::live::spawn_live_backend,
     model::APP_ID,
     tr,
     updates_check::run_check_updates,
@@ -23,9 +20,17 @@ fn main() -> ExitCode {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|arg| arg == "--flatpak-worker")
+        && let Some(socket_path) = args.get(pos + 1)
+    {
+        return agora::backend::flatpak_worker::run_worker_on_socket(std::path::Path::new(
+            socket_path,
+        ));
+    }
     if args.iter().any(|arg| arg == "--check-updates") {
         return run_check_updates();
     }
+    #[cfg(feature = "demo")]
     let demo_mode = args.iter().any(|arg| arg == "--demo");
 
     let translators = tr!("translator-credits");
@@ -57,11 +62,14 @@ fn main() -> ExitCode {
         .action("show-updates", Message::SelectTab(2))
         .action_with::<String>("show-app", Message::OpenAppUri)
         .run_on(move |sender, display| {
+            #[cfg(feature = "demo")]
             let backend = if demo_mode {
-                spawn_fake_backend(FakeConfig::default())
+                agora::backend::fake::spawn_fake_backend(agora::backend::fake::FakeConfig::default())
             } else {
                 spawn_live_backend()
             };
+            #[cfg(not(feature = "demo"))]
+            let backend = spawn_live_backend();
             Agora::new(sender, Some(display.clone()), backend, default_settings())
         })
 }

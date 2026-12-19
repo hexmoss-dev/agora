@@ -1,34 +1,84 @@
+use std::collections::HashMap;
+
 use meridian_style::DIM;
 use meridian_toolkit::{paint, prelude::*};
 
 use crate::{
     app::{Agora, Message},
     format::{format_bytes, format_version_change},
-    model::{OfflineUpdateState, PendingUpdate},
+    model::{ActiveJob, OfflineUpdateState, PendingUpdate},
     tr,
     ui::widgets::{app_icon_view, job_progress_row, source_kind_label},
 };
 
-pub fn view(app: &Agora) -> View<Message> {
-    if app.updates.is_empty() && !app.checking_updates && app.jobs.is_empty() {
-        return up_to_date_view(app);
+struct UpdatesMemoKey {
+    updates_rev: u64,
+    jobs_rev: u64,
+    checking_updates: bool,
+    network_online: bool,
+    native_offline_updates: bool,
+    clock_24h: bool,
+    offline_prepared: bool,
+    last_checked_epoch: Option<i64>,
+    updates: Vec<PendingUpdate>,
+    active_jobs: Vec<ActiveJob>,
+}
+
+impl PartialEq for UpdatesMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.updates_rev == other.updates_rev
+            && self.jobs_rev == other.jobs_rev
+            && self.checking_updates == other.checking_updates
+            && self.network_online == other.network_online
+            && self.native_offline_updates == other.native_offline_updates
+            && self.clock_24h == other.clock_24h
+            && self.offline_prepared == other.offline_prepared
+            && self.last_checked_epoch == other.last_checked_epoch
+    }
+}
+
+pub fn view(app: &Agora, cx: &Context) -> View<Message> {
+    let active_jobs: Vec<ActiveJob> = app.active_jobs_sorted().into_iter().cloned().collect();
+    let key = UpdatesMemoKey {
+        updates_rev: app.updates_rev(),
+        jobs_rev: app.jobs_rev(),
+        checking_updates: app.checking_updates,
+        network_online: app.network_online,
+        native_offline_updates: app.prefs.native_offline_updates,
+        clock_24h: cx.clock_24h(),
+        offline_prepared: matches!(app.offline_state, OfflineUpdateState::Prepared { .. }),
+        last_checked_epoch: app.last_checked_epoch,
+        updates: app.updates.clone(),
+        active_jobs,
+    };
+    memo(key, build_updates_view)
+}
+
+fn build_updates_view(data: &UpdatesMemoKey) -> View<Message> {
+    if data.updates.is_empty() && !data.checking_updates && data.active_jobs.is_empty() {
+        return up_to_date_view(data);
     }
 
-    let mut page_sections: Vec<View<Message>> = Vec::new();
-    page_sections.push(summary_header(app));
+    let mut page_sections: Vec<View<Message>> = Vec::with_capacity(4);
+    page_sections.push(summary_header(data));
 
-    let active_jobs = app.active_jobs_sorted();
-    if !active_jobs.is_empty() {
-        let rows: Vec<View<Message>> = active_jobs.into_iter().map(job_progress_row).collect();
+    if !data.active_jobs.is_empty() {
+        let rows: Vec<View<Message>> = data.active_jobs.iter().map(job_progress_row).collect();
         page_sections.push(section(tr!("installed-active-jobs")).rows(rows).into());
     }
 
-    let app_updates: Vec<&PendingUpdate> = app
+    let jobs_by_target: HashMap<&str, &ActiveJob> = data
+        .active_jobs
+        .iter()
+        .map(|job| (job.target_key.as_str(), job))
+        .collect();
+
+    let app_updates: Vec<&PendingUpdate> = data
         .updates
         .iter()
         .filter(|update| update.is_app_update())
         .collect();
-    let system_updates: Vec<&PendingUpdate> = app
+    let system_updates: Vec<&PendingUpdate> = data
         .updates
         .iter()
         .filter(|update| !update.is_app_update())
@@ -37,13 +87,13 @@ pub fn view(app: &Agora) -> View<Message> {
     if !app_updates.is_empty() {
         let rows: Vec<View<Message>> = app_updates
             .into_iter()
-            .map(|update| app_update_row(app, update))
+            .map(|update| app_update_row(data, &jobs_by_target, update))
             .collect();
         page_sections.push(section(tr!("updates-applications")).rows(rows).into());
     }
 
     if !system_updates.is_empty() {
-        page_sections.push(system_updates_group(app, &system_updates));
+        page_sections.push(system_updates_group(data, &system_updates));
     }
 
     sections(page_sections)
@@ -54,28 +104,29 @@ pub fn view(app: &Agora) -> View<Message> {
         .into()
 }
 
-fn up_to_date_view(app: &Agora) -> View<Message> {
-    let mut state = empty_state("emblem-ok-symbolic", tr!("updates-up-to-date-title"))
-        .description(last_checked_description(app));
-    if app.network_online {
+fn up_to_date_view(data: &UpdatesMemoKey) -> View<Message> {
+    let mut state = empty_state("emblem-ok-symbolic", tr!("updates-up-to-date-title")).description(
+        last_checked_description(data.last_checked_epoch, data.clock_24h),
+    );
+    if data.network_online {
         state = state.action(tr!("action-check-updates"), Message::RefreshUpdates);
     }
     state.into()
 }
 
-fn summary_header(app: &Agora) -> View<Message> {
-    let count = app.updates.len();
-    let total_bytes: u64 = app
+fn summary_header(data: &UpdatesMemoKey) -> View<Message> {
+    let count = data.updates.len();
+    let total_bytes: u64 = data
         .updates
         .iter()
         .filter_map(|update| update.download_size)
         .sum();
-    let busy = !app.jobs.is_empty();
-    let can_update = app.network_online && !app.checking_updates && !busy && count > 0;
+    let busy = !data.active_jobs.is_empty();
+    let can_update = data.network_online && !data.checking_updates && !busy && count > 0;
 
-    let subtitle = if !app.network_online {
+    let subtitle = if !data.network_online {
         tr!("updates-disabled-offline")
-    } else if app.checking_updates {
+    } else if data.checking_updates {
         tr!("updates-checking")
     } else if busy {
         tr!("updates-in-progress")
@@ -100,8 +151,14 @@ fn summary_header(app: &Agora) -> View<Message> {
     card_list([row_view]).into()
 }
 
-fn app_update_row(app: &Agora, update: &PendingUpdate) -> View<Message> {
-    if let Some(job) = app.job_for_target(&update.origin.stable_id()) {
+fn app_update_row(
+    data: &UpdatesMemoKey,
+    jobs_by_target: &HashMap<&str, &ActiveJob>,
+    update: &PendingUpdate,
+) -> View<Message> {
+    if !jobs_by_target.is_empty()
+        && let Some(job) = jobs_by_target.get(update.origin.stable_id().as_str())
+    {
         return job_progress_row(job);
     }
 
@@ -114,7 +171,7 @@ fn app_update_row(app: &Agora, update: &PendingUpdate) -> View<Message> {
 
     let update_btn = button(tr!("action-update"))
         .small()
-        .enabled(app.network_online && app.jobs.is_empty())
+        .enabled(data.network_online && data.active_jobs.is_empty())
         .on_press(Message::UpdateItem(update.id.clone()));
 
     let mut row_view = list_row(update.name.clone())
@@ -148,15 +205,15 @@ fn app_update_row(app: &Agora, update: &PendingUpdate) -> View<Message> {
     row_view.into()
 }
 
-fn system_updates_group(app: &Agora, updates: &[&PendingUpdate]) -> View<Message> {
+fn system_updates_group(data: &UpdatesMemoKey, updates: &[&PendingUpdate]) -> View<Message> {
     let total_bytes: u64 = updates.iter().filter_map(|item| item.download_size).sum();
     let has_security = updates.iter().any(|item| item.is_security());
-    let prepared = matches!(app.offline_state, OfflineUpdateState::Prepared { .. });
+    let prepared = data.offline_prepared;
 
     let mut child_rows: Vec<View<Message>> = Vec::with_capacity(updates.len() + 1);
     let action_label = if prepared {
         tr!("action-restart-update")
-    } else if app.prefs.native_offline_updates {
+    } else if data.native_offline_updates {
         tr!("action-download-prepare")
     } else {
         tr!("action-update-system")
@@ -166,9 +223,9 @@ fn system_updates_group(app: &Agora, updates: &[&PendingUpdate]) -> View<Message
     } else {
         Message::UpdateSystemGroup
     };
-    let action_reason = if !app.network_online && !prepared {
+    let action_reason = if !data.network_online && !prepared {
         tr!("updates-disabled-offline")
-    } else if app.prefs.native_offline_updates {
+    } else if data.native_offline_updates {
         tr!("updates-offline-explain")
     } else {
         tr!("updates-live-explain")
@@ -179,7 +236,7 @@ fn system_updates_group(app: &Agora, updates: &[&PendingUpdate]) -> View<Message
         .suffix(
             button(action_label)
                 .small()
-                .enabled((app.network_online || prepared) && app.jobs.is_empty())
+                .enabled((data.network_online || prepared) && data.active_jobs.is_empty())
                 .on_press(action_msg),
         );
     if has_security {
@@ -220,10 +277,9 @@ fn system_updates_group(app: &Agora, updates: &[&PendingUpdate]) -> View<Message
     card_list([expander]).into()
 }
 
-fn last_checked_description(app: &Agora) -> String {
-    match app
-        .last_checked_epoch
-        .and_then(crate::format::format_epoch_timestamp)
+fn last_checked_description(last_checked_epoch: Option<i64>, clock_24h: bool) -> String {
+    match last_checked_epoch
+        .and_then(|epoch| crate::format::format_epoch_timestamp(epoch, clock_24h))
     {
         Some(when) => tr!("updates-up-to-date-checked", when = when),
         None => tr!("updates-never-checked"),

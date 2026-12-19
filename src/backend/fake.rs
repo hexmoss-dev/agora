@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 
 use crate::{
@@ -96,7 +97,7 @@ impl FakeState {
 
     fn snapshot(&self) -> CatalogSnapshot {
         CatalogSnapshot {
-            apps: self.apps.clone(),
+            apps: self.apps.iter().cloned().map(Arc::new).collect(),
             runtimes: self.runtimes.clone(),
             updates: self.updates.clone(),
             repos: self.repos.clone(),
@@ -137,7 +138,7 @@ impl FakeState {
                 origin,
                 ..
             } => self.run_remove(app_id, app_name, origin, tx).await,
-            BackendCommand::UpdateItem { update_id } => {
+            BackendCommand::UpdateItem { update_id, .. } => {
                 self.run_single_update(&update_id, tx).await;
             }
             BackendCommand::UpdateAll { native_offline } => {
@@ -187,6 +188,21 @@ impl FakeState {
                 full_resolution,
             } => {
                 self.fetch_fake_media(app_id, screenshot_index, full_resolution, tx)
+                    .await;
+            }
+            BackendCommand::FetchPermissions { app_id, origin, .. } => {
+                let permissions = self
+                    .apps
+                    .iter()
+                    .find(|entry| entry.id == app_id)
+                    .and_then(|entry| entry.origin(&origin))
+                    .and_then(|info| info.permissions.clone());
+                let _ = tx
+                    .send(BackendEvent::PermissionsLoaded {
+                        app_id,
+                        origin,
+                        permissions,
+                    })
                     .await;
             }
             BackendCommand::SyncUpdateTimer { .. } => {}
@@ -675,7 +691,7 @@ fn sample_blender(native_available: bool, flatpak_available: bool) -> Option<App
             eol_message: None,
             verified: true,
             verified_website: Some("blender.org".to_owned()),
-            permissions: vec![
+            permissions: Some(vec![
                 PermissionItem {
                     icon: "folder-symbolic".to_owned(),
                     title: "Home Folder Access".to_owned(),
@@ -688,7 +704,7 @@ fn sample_blender(native_available: bool, flatpak_available: bool) -> Option<App
                     subtitle: "Runs isolated from the network".to_owned(),
                     level: PermissionLevel::Safe,
                 },
-            ],
+            ]),
         });
     }
     if native_available {
@@ -707,7 +723,7 @@ fn sample_blender(native_available: bool, flatpak_available: bool) -> Option<App
             eol_message: None,
             verified: false,
             verified_website: None,
-            permissions: Vec::new(),
+            permissions: Some(Vec::new()),
         });
     }
     if origins.is_empty() {
@@ -768,7 +784,7 @@ fn sample_firefox(native_available: bool, flatpak_available: bool) -> Option<App
             eol_message: None,
             verified: true,
             verified_website: Some("mozilla.org".to_owned()),
-            permissions: vec![
+            permissions: Some(vec![
                 PermissionItem {
                     icon: "network-wired-symbolic".to_owned(),
                     title: "Network Access".to_owned(),
@@ -781,7 +797,7 @@ fn sample_firefox(native_available: bool, flatpak_available: bool) -> Option<App
                     subtitle: "Can read and write files in Downloads".to_owned(),
                     level: PermissionLevel::Safe,
                 },
-            ],
+            ]),
         });
     }
     if native_available {
@@ -800,7 +816,7 @@ fn sample_firefox(native_available: bool, flatpak_available: bool) -> Option<App
             eol_message: None,
             verified: false,
             verified_website: None,
-            permissions: Vec::new(),
+            permissions: Some(Vec::new()),
         });
     }
     if origins.is_empty() {
@@ -867,7 +883,7 @@ fn sample_vlc() -> AppEntry {
             eol_message: None,
             verified: true,
             verified_website: Some("videolan.org".to_owned()),
-            permissions: Vec::new(),
+            permissions: Some(Vec::new()),
         }],
         featured: true,
     }
@@ -903,7 +919,7 @@ fn sample_caret() -> AppEntry {
             eol_message: None,
             verified: false,
             verified_website: None,
-            permissions: Vec::new(),
+            permissions: Some(Vec::new()),
         }],
         featured: false,
     }

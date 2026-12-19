@@ -6,8 +6,8 @@ use meridian_toolkit::{paint, prelude::*};
 use crate::{
     app::Message,
     model::{
-        ActiveJob, AppEntry, Category, IconSource, JobPhase, PermissionItem, PermissionLevel,
-        SourceFilter, SourceKind,
+        ActiveJob, AppEntry, Category, FlatpakScope, IconSource, JobPhase, PermissionItem,
+        PermissionLevel, SourceFilter, SourceKind,
     },
     tr,
 };
@@ -38,13 +38,20 @@ pub fn source_kind_label(kind: SourceKind) -> String {
 
 pub fn app_icon_view(source: &IconSource, size: f32) -> View<Message> {
     match source {
-        IconSource::LocalFile(path) => fitted_picture(path.clone())
-            .min_size(size, size)
-            .max_width(size)
-            .max_height(size)
-            .radius(meridian_style::control_radius(size))
-            .clip(),
-        IconSource::Themed(name) => themed_icon([name.as_str(), "application-x-executable"], size)
+        IconSource::LocalFile(path) => {
+            let picture = if size <= 48.0 {
+                // Thumbnails use the bounded async LRU pool without registering per-file watches.
+                thumbnail(path.clone(), (size * 2.0).round() as u32)
+            } else {
+                fitted_picture(path.clone())
+            };
+            picture
+                .min_size(size, size)
+                .max_width(size)
+                .max_height(size)
+                .radius(meridian_style::control_radius(size))
+        }
+        IconSource::Themed(name) => icon(name.clone(), size)
             .align(Align::Center, Align::Center)
             .into(),
         IconSource::RemoteUrl(_) | IconSource::Fallback => {
@@ -57,16 +64,23 @@ pub fn app_icon_view(source: &IconSource, size: f32) -> View<Message> {
     }
 }
 
-pub fn app_card(entry: &AppEntry, preferred: SourceKind, show_source_badge: bool) -> View<Message> {
+pub fn app_card(
+    entry: &AppEntry,
+    preferred: SourceKind,
+    preferred_scope: FlatpakScope,
+    show_source_badge: bool,
+) -> View<Message> {
     let status_badge = if entry.is_installed() {
         Some(badge(tr!("badge-installed"), BadgeKind::Success))
     } else if show_source_badge {
-        entry.default_origin(preferred).map(|origin| {
-            badge(
-                source_kind_label(origin.key.source_kind()),
-                BadgeKind::Neutral,
-            )
-        })
+        entry
+            .default_origin(preferred, preferred_scope)
+            .map(|origin| {
+                badge(
+                    source_kind_label(origin.key.source_kind()),
+                    BadgeKind::Neutral,
+                )
+            })
     } else {
         None
     };
@@ -172,7 +186,6 @@ fn interactive_card(
         .radius(CARD_RADIUS)
         .background(paint::LIST)
         .border(1.0, paint::CARD_RIM)
-        .clip()
         .key(key)
         .into()
 }
@@ -189,20 +202,104 @@ pub fn permission_row(item: &PermissionItem) -> View<Message> {
         .into()
 }
 
-pub fn job_progress_row(job: &ActiveJob) -> View<Message> {
-    let fraction = job.progress.unwrap_or(0.0);
-    let pct_text = match (job.phase, job.progress) {
+pub fn job_progress_text(job: &ActiveJob) -> String {
+    match (job.phase, job.progress) {
         (JobPhase::Queued, _) => tr!("job-queued"),
         (JobPhase::Authorizing, _) => tr!("job-authorizing"),
         (JobPhase::Canceling, _) => tr!("job-canceling"),
         (_, Some(pct)) => format!("{}%", (pct * 100.0).round() as u32),
         (_, None) => tr!("job-working"),
+    }
+}
+
+pub fn job_progress_row(job: &ActiveJob) -> View<Message> {
+    let fraction = job.progress.unwrap_or(0.0);
+    let pct_text = job_progress_text(job);
+    let cancel_widget = job_cancel_suffix(job);
+
+    progress_row(job.title.clone(), fraction)
+        .subtitle(job.status_text.clone())
+        .value_text(pct_text)
+        .suffix(cancel_widget)
+        .key(("job", job.id))
+        .into()
+}
+
+pub fn inline_job_bar(job: &ActiveJob) -> View<Message> {
+    let fraction = job.progress.unwrap_or(0.0);
+    let pct_label = (job.phase != JobPhase::Canceling).then(|| {
+        label(job_progress_text(job))
+            .font(Font::SMALL.tabular())
+            .color(Paint::Foreground(DIM))
+    });
+
+    let status_line = row![
+        label(job.status_text.clone())
+            .font(Font::SMALL)
+            .color(Paint::Foreground(DIM))
+            .ellipsize()
+            .align(Align::Start, Align::Center)
+            .expand_width(),
+        ..pct_label,
+    ]
+    .spacing(8.0);
+
+    let bar_and_cancel: View<Message> = if job.phase == JobPhase::Canceling {
+        row![
+            progress(paint::ACCENT, fraction)
+                .align(Align::Fill, Align::Center)
+                .expand_width(),
+            spinner().min_size(14.0, 14.0),
+            label(tr!("job-canceling"))
+                .font(Font::SMALL)
+                .color(Paint::Foreground(DIM)),
+        ]
+        .spacing(8.0)
+        .align(Align::Fill, Align::Center)
+        .into()
+    } else if job.allow_cancel {
+        row![
+            progress(paint::ACCENT, fraction)
+                .align(Align::Fill, Align::Center)
+                .expand_width(),
+            button(tr!("action-cancel"))
+                .small()
+                .on_press(Message::CancelJob(job.id))
+                .key(("cancel", job.id)),
+        ]
+        .spacing(12.0)
+        .align(Align::Fill, Align::Center)
+        .into()
+    } else {
+        col![
+            progress(paint::ACCENT, fraction).expand_width(),
+            label(tr!("job-cannot-cancel"))
+                .font(Font::SMALL)
+                .color(Paint::Foreground(DIM)),
+        ]
+        .spacing(6.0)
+        .into()
     };
 
-    let cancel_widget: View<Message> = if job.allow_cancel && job.phase != JobPhase::Canceling {
+    col![status_line, bar_and_cancel].spacing(6.0).into()
+}
+
+fn job_cancel_suffix(job: &ActiveJob) -> View<Message> {
+    if job.phase == JobPhase::Canceling {
+        row![
+            spinner().min_size(14.0, 14.0),
+            label(tr!("job-canceling"))
+                .font(Font::SMALL)
+                .color(Paint::Foreground(DIM)),
+        ]
+        .spacing(6.0)
+        .align(Align::End, Align::Center)
+        .into()
+    } else if job.allow_cancel {
         button(tr!("action-cancel"))
             .small()
             .on_press(Message::CancelJob(job.id))
+            .key(("cancel", job.id))
             .into()
     } else {
         label(tr!("job-cannot-cancel"))
@@ -210,13 +307,31 @@ pub fn job_progress_row(job: &ActiveJob) -> View<Message> {
             .color(Paint::Foreground(DIM))
             .align(Align::End, Align::Center)
             .into()
-    };
+    }
+}
 
-    progress_row(job.title.clone(), fraction)
-        .subtitle(job.status_text.clone())
-        .value_text(pct_text)
-        .suffix(cancel_widget)
-        .key(("job", job.id))
+pub fn boxed_lazy_list(
+    count: usize,
+    estimated_height: f32,
+    build: impl Fn(usize) -> View<Message> + 'static,
+) -> View<Message> {
+    let list = lazy_list(count, estimated_height, move |index| {
+        let row_view = build(index);
+        if index + 1 < count {
+            col![
+                row_view,
+                empty().min_size(0.0, 1.0).background(paint::LIST_SEPARATOR),
+            ]
+            .into()
+        } else {
+            row_view
+        }
+    });
+    overlay![list]
+        .radius(CARD_RADIUS)
+        .background(paint::LIST)
+        .border(1.0, paint::CARD_RIM)
+        .clip()
         .into()
 }
 

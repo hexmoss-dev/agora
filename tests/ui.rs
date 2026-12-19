@@ -1,11 +1,17 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use agora::{
     app::{ActiveModal, Agora, Message, RootTab},
-    backend::fake::{FakeConfig, spawn_fake_backend},
-    model::{AppEntry, AppId, BackendAvailability, NativeAvailability, OfflineUpdateState},
+    backend::{
+        BackendEvent, CatalogSnapshot,
+        fake::{FakeConfig, spawn_fake_backend},
+    },
+    model::{
+        ActiveJob, AppEntry, AppId, AppLinks, BackendAvailability, BackendError, Category,
+        FlatpakScope, IconSource, JobKind, JobPhase, OfflineUpdateState, OriginInfo, OriginKey,
+    },
 };
-use meridian_toolkit::{settings::Settings, testing::AppDriver};
+use meridian_toolkit::{CheckState, settings::Settings, testing::AppDriver};
 
 fn start_driver(config: FakeConfig) -> (AppDriver<Agora>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("temp settings dir");
@@ -90,8 +96,10 @@ fn uninstall_simulation_warns_about_native_dependents() {
 #[test]
 fn search_finds_apps_and_secondary_system_packages_and_escapes_cleanly() {
     let (mut driver, _dir) = start_driver(FakeConfig::default());
+    assert_eq!(driver.check_state("Search"), Some(CheckState::Unchecked));
 
     driver.shortcut("<Control>f");
+    assert_eq!(driver.check_state("Search"), Some(CheckState::Checked));
     driver.send(Message::SearchInput("ripgrep".to_owned()));
     driver.run_until("system package results arrive", |d| {
         d.with(|app| !app.system_search_results().is_empty())
@@ -110,6 +118,7 @@ fn search_finds_apps_and_secondary_system_packages_and_escapes_cleanly() {
     assert!(driver.with(|app| app.search_query().is_empty() && app.is_search_open()));
     driver.shortcut("Escape");
     assert!(driver.with(|app| !app.is_search_open()));
+    assert_eq!(driver.check_state("Search"), Some(CheckState::Unchecked));
 }
 
 #[test]
@@ -165,27 +174,39 @@ fn non_cancelable_job_shows_disabled_reason_and_cancelable_job_cancels() {
 #[test]
 fn degrades_cleanly_to_flatpak_only_when_packagekit_is_unavailable() {
     let config = FakeConfig {
-        native_availability: NativeAvailability::Unavailable(
+        native_availability: BackendAvailability::Unavailable(
             "PackageKit is not installed".to_owned(),
         ),
         ..FakeConfig::default()
     };
     let (mut driver, _dir) = start_driver(config);
     assert!(driver.shows(
-        "Native package management is unavailable on this system; showing Flatpak software only"
+        "System package management is unavailable on this system; showing Flatpak software only"
     ));
     assert!(driver.shows("Blender"));
     assert!(!driver.shows("Caret"));
 
     driver.send(Message::OpenSources);
-    assert!(driver.shows("Native Repositories Unavailable"));
+    assert!(driver.shows("System Repositories Unavailable"));
     assert!(driver.shows("PackageKit is not installed"));
 }
 
 #[test]
 fn appstream_uri_and_local_file_and_narrow_phone_layout_work() {
     let (mut driver, _dir) = start_driver(FakeConfig::default());
+    assert!(driver.drawn_background_of_key("bottom-switcher").is_none());
     driver.resize(390.0, 844.0);
+    let bottom_bar = driver
+        .drawn_background_of_key("bottom-switcher")
+        .expect("narrow view switcher should float in bottom bar");
+    assert!(
+        bottom_bar.rect.y > 700.0,
+        "expected floating bottom switcher near bottom: {bottom_bar:?}"
+    );
+    driver.press("Installed");
+    assert_eq!(driver.with(Agora::active_tab), RootTab::Installed);
+    driver.press("Explore");
+    assert_eq!(driver.with(Agora::active_tab), RootTab::Explore);
 
     driver.send(Message::OpenAppUri(
         "appstream://org.mozilla.firefox".to_owned(),
@@ -282,5 +303,311 @@ fn runs_cleanly_when_neither_backend_is_available() {
 
     driver.send(Message::OpenSources);
     assert!(driver.shows("Flatpak Unavailable"));
-    assert!(driver.shows("Native Repositories Unavailable"));
+    assert!(driver.shows("System Repositories Unavailable"));
+}
+
+#[test]
+fn updates_last_checked_follows_session_clock_format() {
+    let config = FakeConfig {
+        native_availability: BackendAvailability::Unavailable("No PackageKit".to_owned()),
+        flatpak_availability: BackendAvailability::Unavailable("No Flatpak".to_owned()),
+        ..FakeConfig::default()
+    };
+    let (mut driver, _dir) = start_driver(config);
+    driver.shortcut("<Control>3");
+    assert!(driver.shows("Software Is Up to Date"));
+
+    driver.set_clock_24h(false);
+    let text_12h = driver
+        .texts()
+        .into_iter()
+        .find(|text| text.starts_with("Last checked"))
+        .expect("last checked description in 12h mode");
+    assert!(
+        text_12h.contains("AM") || text_12h.contains("PM"),
+        "expected 12h clock text, got: {text_12h}"
+    );
+
+    driver.set_clock_24h(true);
+    let text_24h = driver
+        .texts()
+        .into_iter()
+        .find(|text| text.starts_with("Last checked"))
+        .expect("last checked description in 24h mode");
+    assert!(
+        !text_24h.contains("AM") && !text_24h.contains("PM"),
+        "expected 24h clock text, got: {text_24h}"
+    );
+}
+
+#[test]
+fn uninstalled_flatpak_with_unknown_permissions_never_claims_sandboxed() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    let unknown_app = AppEntry {
+        id: AppId("org.example.Mystery".to_owned()),
+        name: "Mystery App".to_owned(),
+        summary: "Uninstalled app without loaded metadata".to_owned(),
+        description_markup: "<p>Test</p>".to_owned(),
+        developer: Some("Example".to_owned()),
+        license: None,
+        age_rating: None,
+        categories: vec![Category::Utilities],
+        icon: IconSource::Fallback,
+        screenshots: Vec::new(),
+        releases: Vec::new(),
+        links: AppLinks::default(),
+        launchable_desktop_id: None,
+        origins: vec![OriginInfo {
+            key: OriginKey::Flatpak {
+                scope: FlatpakScope::User,
+                remote: "flathub".to_owned(),
+                ref_name: "app/org.example.Mystery/x86_64/stable".to_owned(),
+            },
+            display_label: "Flatpak (Flathub · User)".to_owned(),
+            installed: false,
+            installed_version: None,
+            available_version: Some("1.0".to_owned()),
+            download_size: None,
+            installed_size: None,
+            branch: Some("stable".to_owned()),
+            eol_message: None,
+            verified: false,
+            verified_website: None,
+            permissions: None,
+        }],
+        featured: true,
+    };
+    driver.send(Message::Backend(BackendEvent::CatalogLoaded(Box::new(
+        CatalogSnapshot {
+            apps: vec![Arc::new(unknown_app)],
+            runtimes: Vec::new(),
+            updates: Vec::new(),
+            repos: Vec::new(),
+            native_availability: BackendAvailability::Available,
+            flatpak_availability: BackendAvailability::Available,
+            offline_state: OfflineUpdateState::None,
+            network_online: true,
+            last_checked_epoch: None,
+        },
+    ))));
+    driver.send(Message::OpenApp(AppId("org.example.Mystery".to_owned())));
+    assert!(driver.shows("Permissions Not Loaded"));
+    assert!(!driver.shows("Sandboxed"));
+}
+
+#[test]
+fn canceling_job_network_changes_load_error_and_remote_validation_behave_honestly() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+
+    driver.send(Message::OpenApp(AppId("org.blender.Blender".to_owned())));
+    driver.send(Message::Backend(BackendEvent::JobUpdated(ActiveJob {
+        id: 77,
+        target_key: "flatpak:user:flathub:app/org.blender.Blender/x86_64/stable".to_owned(),
+        title: "Blender".to_owned(),
+        kind: JobKind::Install,
+        phase: JobPhase::Canceling,
+        progress: Some(0.5),
+        status_text: "Downloading Blender".to_owned(),
+        allow_cancel: true,
+    })));
+    assert!(driver.shows("Canceling…"));
+    assert!(!driver.shows("Cannot cancel during this step"));
+
+    driver.shortcut("<Alt>Left");
+    driver.send(Message::Backend(BackendEvent::NetworkOnlineChanged(false)));
+    assert!(
+        driver.shows("Offline. Connect to the internet to check for updates or install software")
+    );
+
+    driver.send(Message::Backend(BackendEvent::CatalogLoadFailed(
+        BackendError::Failed("Worker failed".to_owned()),
+    )));
+    assert!(driver.with(|app| !app.is_loading()));
+    assert!(driver.shows("Worker failed"));
+
+    driver.send(Message::OpenAddRemote);
+    driver.send(Message::AddRemoteName("bad name!".to_owned()));
+    assert!(driver.shows("Remote name may contain only letters, digits, '.', '-', and '_'"));
+}
+
+#[test]
+fn local_file_install_shows_inline_progress_and_uninstall_alert_names_source() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+
+    driver.send(Message::OpenApp(AppId(
+        "io.github.meridian_de.caret".to_owned(),
+    )));
+    driver.press("Uninstall");
+    driver.run_until("uninstall alert opens", |d| {
+        d.with(|app| !matches!(app.modal(), ActiveModal::None))
+    });
+    assert!(
+        driver
+            .texts()
+            .iter()
+            .any(|text| text.contains("System Package (Meridian)")),
+        "expected source label in uninstall alert: {:?}",
+        driver.texts()
+    );
+    driver.press("Cancel");
+
+    driver.send(Message::OpenLocalFile(PathBuf::from(
+        "/tmp/demo.flatpakref",
+    )));
+    driver.run_until("local file page opens", |d| {
+        d.with(|app| app.stack_depth() == 2)
+    });
+    driver.send(Message::Backend(BackendEvent::JobUpdated(ActiveJob {
+        id: 88,
+        target_key: "local:/tmp/demo.flatpakref".to_owned(),
+        title: "demo".to_owned(),
+        kind: JobKind::InstallLocal,
+        phase: JobPhase::Downloading,
+        progress: Some(0.4),
+        status_text: "Installing demo".to_owned(),
+        allow_cancel: true,
+    })));
+    assert!(driver.shows("Installing demo"));
+    assert!(driver.shows("40%"));
+}
+
+#[test]
+fn phased_updates_check_and_cached_search_filter_update_cleanly() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+
+    driver.send(Message::Backend(BackendEvent::UpdatesCheckStarted));
+    assert!(driver.with(|app| !app.is_loading()));
+    driver.shortcut("<Control>3");
+    assert!(driver.shows("Checking for updates…"));
+    driver.send(Message::Backend(BackendEvent::UpdatesRefreshed {
+        updates: Vec::new(),
+        offline_state: OfflineUpdateState::None,
+        last_checked_epoch: 1_765_960_000,
+    }));
+    assert!(driver.shows("Software Is Up to Date"));
+
+    driver.shortcut("<Control>f");
+    driver.send(Message::SearchInput("firefox".to_owned()));
+    assert!(driver.shows("Firefox"));
+    driver.send(Message::SetSearchFilter(agora::model::SourceFilter::Native));
+    assert!(driver.shows("Firefox"));
+    driver.send(Message::SearchInput("vlc".to_owned()));
+    assert!(!driver.shows("VLC"));
+    driver.send(Message::SetSearchFilter(
+        agora::model::SourceFilter::Flatpak,
+    ));
+    assert!(driver.shows("VLC"));
+}
+
+#[test]
+fn canceling_job_ignores_subsequent_downloading_progress_updates() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+
+    driver.send(Message::OpenApp(AppId("org.blender.Blender".to_owned())));
+    let target_key = "flatpak:user:flathub:app/org.blender.Blender/x86_64/stable".to_owned();
+    driver.send(Message::Backend(BackendEvent::JobUpdated(ActiveJob {
+        id: 91,
+        target_key: target_key.clone(),
+        title: "Blender".to_owned(),
+        kind: JobKind::Install,
+        phase: JobPhase::Downloading,
+        progress: Some(0.2),
+        status_text: "Downloading: 20 MB/100 MB".to_owned(),
+        allow_cancel: true,
+    })));
+    assert!(driver.shows("Cancel"));
+
+    driver.press("Cancel");
+    assert!(driver.shows("Canceling…"));
+    assert!(!driver.shows("Cancel"));
+
+    driver.send(Message::Backend(BackendEvent::JobUpdated(ActiveJob {
+        id: 91,
+        target_key,
+        title: "Blender".to_owned(),
+        kind: JobKind::Install,
+        phase: JobPhase::Downloading,
+        progress: Some(0.3),
+        status_text: "Downloading: 30 MB/100 MB".to_owned(),
+        allow_cancel: true,
+    })));
+    assert!(
+        driver.shows("Canceling…"),
+        "subsequent download ticks must not overwrite Canceling state"
+    );
+    assert!(
+        !driver.shows("Cancel"),
+        "Cancel button must not reappear after cancellation is requested"
+    );
+}
+
+#[test]
+fn catalog_snapshot_preserves_cached_screenshots_and_permissions() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    let app_id = AppId("org.blender.Blender".to_owned());
+    let origin_key = OriginKey::Flatpak {
+        scope: FlatpakScope::User,
+        remote: "flathub".to_owned(),
+        ref_name: "app/org.blender.Blender/x86_64/stable".to_owned(),
+    };
+    let cached_shot = PathBuf::from("/tmp/blender-shot-0.png");
+
+    driver.send(Message::Backend(BackendEvent::MediaCached {
+        app_id: app_id.clone(),
+        screenshot_index: Some(0),
+        full_resolution: false,
+        path: cached_shot.clone(),
+    }));
+    driver.send(Message::Backend(BackendEvent::PermissionsLoaded {
+        app_id: app_id.clone(),
+        origin: origin_key.clone(),
+        permissions: Some(vec![agora::model::PermissionItem {
+            icon: "network-workgroup-symbolic".to_owned(),
+            title: "Network access".to_owned(),
+            subtitle: "Can connect to the internet".to_owned(),
+            level: agora::model::PermissionLevel::Moderate,
+        }]),
+    }));
+
+    let fresh_entry = driver.with(|app| {
+        let mut cloned = app.app_by_id(&app_id).expect("blender").clone();
+        for shot in &mut cloned.screenshots {
+            shot.cached_thumbnail = None;
+            shot.cached_full = None;
+        }
+        for origin in &mut cloned.origins {
+            origin.permissions = None;
+        }
+        cloned
+    });
+
+    driver.send(Message::Backend(BackendEvent::CatalogLoaded(Box::new(
+        CatalogSnapshot {
+            apps: vec![Arc::new(fresh_entry)],
+            runtimes: Vec::new(),
+            updates: Vec::new(),
+            repos: Vec::new(),
+            native_availability: BackendAvailability::Available,
+            flatpak_availability: BackendAvailability::Available,
+            offline_state: OfflineUpdateState::None,
+            network_online: true,
+            last_checked_epoch: None,
+        },
+    ))));
+
+    driver.with(|app| {
+        let entry = app.app_by_id(&app_id).expect("blender after snapshot");
+        assert_eq!(
+            entry.screenshots[0].cached_thumbnail.as_ref(),
+            Some(&cached_shot),
+            "cached screenshot must survive CatalogLoaded refresh"
+        );
+        assert!(
+            entry
+                .origin(&origin_key)
+                .and_then(|o| o.permissions.as_ref())
+                .is_some_and(|perms| perms.len() == 1),
+            "loaded permissions must survive CatalogLoaded refresh"
+        );
+    });
 }

@@ -1,19 +1,21 @@
+#[cfg(any(test, feature = "demo"))]
 pub mod fake;
 pub mod flatpak;
 pub mod flatpak_dl;
+pub mod flatpak_worker;
 pub mod live;
 pub mod local;
 pub mod packagekit;
 pub mod permissions;
 pub mod power;
 
-use std::{path::PathBuf, rc::Rc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use crate::{
     model::{
         ActiveJob, AppEntry, AppId, BackendAvailability, BackendError, FlatpakScope,
-        LocalPackageInfo, OfflineUpdateState, OriginKey, PendingUpdate, RemovalImpact, RepoKind,
-        RepoSource, RuntimeEntry, SystemPackage,
+        LocalPackageInfo, OfflineUpdateState, OriginKey, PendingUpdate, PermissionItem,
+        RemovalImpact, RepoKind, RepoSource, RuntimeEntry, SystemPackage,
     },
     settings::AgoraPreferences,
 };
@@ -46,6 +48,7 @@ pub enum BackendCommand {
     },
     UpdateItem {
         update_id: String,
+        native_offline: bool,
     },
     UpdateAll {
         native_offline: bool,
@@ -85,6 +88,11 @@ pub enum BackendCommand {
         screenshot_index: Option<usize>,
         full_resolution: bool,
     },
+    FetchPermissions {
+        app_id: AppId,
+        origin: OriginKey,
+        installed: bool,
+    },
     SyncUpdateTimer {
         prefs: AgoraPreferences,
     },
@@ -92,7 +100,7 @@ pub enum BackendCommand {
 
 #[derive(Debug, Clone)]
 pub struct CatalogSnapshot {
-    pub apps: Vec<AppEntry>,
+    pub apps: Vec<Arc<AppEntry>>,
     pub runtimes: Vec<RuntimeEntry>,
     pub updates: Vec<PendingUpdate>,
     pub repos: Vec<RepoSource>,
@@ -106,11 +114,14 @@ pub struct CatalogSnapshot {
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     CatalogLoaded(Box<CatalogSnapshot>),
+    CatalogLoadFailed(BackendError),
+    UpdatesCheckStarted,
     UpdatesRefreshed {
         updates: Vec<PendingUpdate>,
         offline_state: OfflineUpdateState,
         last_checked_epoch: i64,
     },
+    RuntimesUpdated(Vec<RuntimeEntry>),
     SystemSearchResults {
         generation: u64,
         packages: Vec<SystemPackage>,
@@ -133,6 +144,11 @@ pub enum BackendEvent {
         app_id: AppId,
         screenshot_index: Option<usize>,
         full_resolution: bool,
+    },
+    PermissionsLoaded {
+        app_id: AppId,
+        origin: OriginKey,
+        permissions: Option<Vec<PermissionItem>>,
     },
     OfflineRebootResult(Result<(), BackendError>),
     NoticeError(BackendError),

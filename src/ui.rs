@@ -73,11 +73,26 @@ pub fn build_body(app: &Agora, cx: &Context) -> Body<Message> {
         body = body.shortcut("Escape", Message::EscapeSearch);
     }
 
+    if matches!(app.modal, ActiveModal::Lightbox { .. }) {
+        body = body
+            .shortcut("Left", Message::StepLightbox(-1))
+            .shortcut("Right", Message::StepLightbox(1));
+    }
+
     if let Some(overlay_view) = build_modal(app) {
         body = body.over([overlay_view]);
     }
 
     body
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RootPane {
+    Loading,
+    Explore,
+    Installed,
+    Updates,
+    Search,
 }
 
 fn build_root_page(app: &Agora, cx: &Context) -> Page<Message> {
@@ -90,38 +105,24 @@ fn build_root_page(app: &Agora, cx: &Context) -> Page<Message> {
         app.active_tab.index(),
         Message::SelectTab,
     );
-
     let root_title = match app.active_tab {
         RootTab::Explore => tr!("tab-explore"),
         RootTab::Installed => tr!("tab-installed"),
         RootTab::Updates => tr!("tab-updates"),
     };
-
     let searching = app.search_open && !app.search_query.trim().is_empty();
-    let content = if searching {
-        search::view(app)
-    } else if app.loading {
-        widgets::loading_view(tr!("loading-catalog"))
-    } else {
-        match app.active_tab {
-            RootTab::Explore => explore::view(app, cx),
-            RootTab::Installed => installed::view(app),
-            RootTab::Updates => updates::view(app),
-        }
-    };
+    let body = build_root_body(app, cx, searching);
 
-    let search_btn =
-        icon_button("system-search-symbolic", tr!("action-search")).on_press(Message::ToggleSearch);
+    let search_btn = icon_button("system-search-symbolic", tr!("action-search"))
+        .active(app.search_open)
+        .on_press(Message::ToggleSearch);
 
-    let mut page = Page::scrolled(content)
-        .key(("root", app.active_tab.index(), searching))
+    let mut page = Page::new(body)
+        .under_toolbar()
+        .key("root")
         .title(root_title)
         .middle(switcher)
         .leading(search_btn);
-
-    if let Some(pinned) = build_pinned_bars(app) {
-        page = page.pinned(pinned);
-    }
 
     if app.active_tab == RootTab::Updates && !searching {
         let refresh_btn = icon_button("view-refresh-symbolic", tr!("action-check-updates"))
@@ -131,6 +132,61 @@ fn build_root_page(app: &Agora, cx: &Context) -> Page<Message> {
     }
 
     page
+}
+
+fn build_root_body(app: &Agora, cx: &Context, searching: bool) -> View<Message> {
+    let active_pane = if searching {
+        RootPane::Search
+    } else if app.loading {
+        RootPane::Loading
+    } else {
+        match app.active_tab {
+            RootTab::Explore => RootPane::Explore,
+            RootTab::Installed => RootPane::Installed,
+            RootTab::Updates => RootPane::Updates,
+        }
+    };
+    let top_inset = meridian_toolkit::toolbar_height(cx.style().corner_scale);
+    let bottom_inset = if cx.narrow() { 64.0 } else { 0.0 };
+    let pinned = build_pinned_bars(app).map(|bars| {
+        bars.margin(Insets {
+            top: top_inset,
+            ..Insets::default()
+        })
+        .key("root-pinned")
+    });
+    let scroll_top = if pinned.is_some() { 0.0 } else { top_inset };
+    let wrap_scroll = |content: View<Message>, pane: RootPane| -> View<Message> {
+        scroll(Axis::Down, col![content])
+            .scroll_insets(scroll_top, bottom_inset)
+            .expand()
+            .key(pane)
+            .into()
+    };
+    let search_content = if searching {
+        search::view(app)
+    } else {
+        empty()
+    };
+    let tab_stack = stack(
+        active_pane,
+        [
+            widgets::loading_view(tr!("loading-catalog"))
+                .margin(Insets {
+                    top: scroll_top,
+                    bottom: bottom_inset,
+                    ..Insets::default()
+                })
+                .key(RootPane::Loading),
+            wrap_scroll(explore::view(app, cx), RootPane::Explore),
+            wrap_scroll(installed::view(app), RootPane::Installed),
+            wrap_scroll(updates::view(app, cx), RootPane::Updates),
+            wrap_scroll(search_content, RootPane::Search),
+        ],
+    )
+    .crossfade(Spring::QUICK)
+    .expand();
+    col![..pinned, tab_stack].expand().into()
 }
 
 fn build_pinned_bars(app: &Agora) -> Option<View<Message>> {
@@ -237,7 +293,7 @@ fn build_modal(app: &Agora) -> Option<View<Message>> {
         ActiveModal::ConfirmUninstall {
             impact,
             delete_data,
-        } => Some(build_uninstall_alert(impact, *delete_data)),
+        } => Some(build_uninstall_alert(app, impact, *delete_data)),
         ActiveModal::ConfirmRemoveRemote { name, .. } => Some(
             alert(tr!("alert-remove-remote-title", name = name.as_str()))
                 .body(tr!("alert-remove-remote-body"))
@@ -264,12 +320,18 @@ fn build_modal(app: &Agora) -> Option<View<Message>> {
     }
 }
 
-fn build_uninstall_alert(impact: &crate::model::RemovalImpact, delete_data: bool) -> View<Message> {
+fn build_uninstall_alert(
+    app: &Agora,
+    impact: &crate::model::RemovalImpact,
+    delete_data: bool,
+) -> View<Message> {
+    let source = app.origin_display_label(impact.app_id.as_ref(), &impact.origin);
     let body = if impact.dependent_packages.is_empty() {
-        tr!("alert-uninstall-body")
+        tr!("alert-uninstall-body-source", source = source)
     } else {
         tr!(
-            "alert-uninstall-dependents",
+            "alert-uninstall-dependents-source",
+            source = source,
             packages = impact.dependent_packages.join(", ")
         )
     };

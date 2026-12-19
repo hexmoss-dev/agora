@@ -190,7 +190,7 @@ pub struct OriginInfo {
     pub eol_message: Option<String>,
     pub verified: bool,
     pub verified_website: Option<String>,
-    pub permissions: Vec<PermissionItem>,
+    pub permissions: Option<Vec<PermissionItem>>,
 }
 
 impl OriginInfo {
@@ -298,11 +298,31 @@ impl AppEntry {
         self.origins.iter().find(|origin| origin.key == *key)
     }
 
-    pub fn default_origin(&self, preferred: SourceKind) -> Option<&OriginInfo> {
+    pub fn default_origin(
+        &self,
+        preferred: SourceKind,
+        preferred_scope: FlatpakScope,
+    ) -> Option<&OriginInfo> {
+        let matches_scope = |origin: &OriginInfo| match origin.key {
+            OriginKey::Flatpak { scope, .. } => scope == preferred_scope,
+            OriginKey::Native { .. } => true,
+        };
         self.origins
             .iter()
-            .find(|origin| origin.installed && origin.key.source_kind() == preferred)
+            .find(|origin| {
+                origin.installed && origin.key.source_kind() == preferred && matches_scope(origin)
+            })
+            .or_else(|| {
+                self.origins
+                    .iter()
+                    .find(|origin| origin.installed && origin.key.source_kind() == preferred)
+            })
             .or_else(|| self.origins.iter().find(|origin| origin.installed))
+            .or_else(|| {
+                self.origins
+                    .iter()
+                    .find(|origin| origin.key.source_kind() == preferred && matches_scope(origin))
+            })
             .or_else(|| {
                 self.origins
                     .iter()
@@ -351,7 +371,7 @@ impl AppEntry {
                 existing.verified = true;
                 existing.verified_website = incoming.verified_website;
             }
-            if existing.permissions.is_empty() && !incoming.permissions.is_empty() {
+            if existing.permissions.is_none() && incoming.permissions.is_some() {
                 existing.permissions = incoming.permissions;
             }
         } else {
@@ -456,7 +476,7 @@ pub struct RepoSource {
     pub kind: RepoKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LocalFileKind {
     FlatpakRef,
     FlatpakRepo,
@@ -465,7 +485,7 @@ pub enum LocalFileKind {
     Deb,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalPackageInfo {
     pub path: PathBuf,
     pub kind: LocalFileKind,
@@ -478,7 +498,7 @@ pub struct LocalPackageInfo {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobKind {
     Install,
     Remove,
@@ -489,7 +509,7 @@ pub enum JobKind {
     RemoveUnused,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobPhase {
     Queued,
     Authorizing,
@@ -498,7 +518,7 @@ pub enum JobPhase {
     Canceling,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveJob {
     pub id: u64,
     pub target_key: String,
@@ -517,12 +537,10 @@ pub enum BackendAvailability {
 }
 
 impl BackendAvailability {
-    pub fn is_available(&self) -> bool {
+    pub const fn is_available(&self) -> bool {
         matches!(self, Self::Available)
     }
 }
-
-pub type NativeAvailability = BackendAvailability;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum OfflineUpdateState {
@@ -543,7 +561,7 @@ pub struct RemovalImpact {
     pub dependent_packages: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 pub enum BackendError {
     #[error("service unavailable: {0}")]
     Unavailable(String),

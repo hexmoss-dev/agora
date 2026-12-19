@@ -1,101 +1,77 @@
+use std::sync::Arc;
+
 use meridian_toolkit::prelude::*;
 
 use crate::{
     app::{Agora, Message},
-    model::SourceKind,
+    model::{AppEntry, Category, FlatpakScope, SourceKind},
     tr,
     ui::widgets::{app_card, category_tile},
 };
 
 const EXPLORE_MAX_WIDTH: f32 = 1040.0;
 
+struct ExploreMemoKey {
+    catalog_rev: u64,
+    empty: bool,
+    preferred: SourceKind,
+    preferred_scope: FlatpakScope,
+    show_source_badge: bool,
+    narrow: bool,
+    featured: Arc<[Arc<AppEntry>]>,
+    categories: Arc<[(Category, usize)]>,
+    more: Arc<[Arc<AppEntry>]>,
+}
+
+impl PartialEq for ExploreMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.catalog_rev == other.catalog_rev
+            && self.empty == other.empty
+            && self.preferred == other.preferred
+            && self.preferred_scope == other.preferred_scope
+            && self.show_source_badge == other.show_source_badge
+            && self.narrow == other.narrow
+    }
+}
+
 pub fn view(app: &Agora, cx: &Context) -> View<Message> {
-    if app.apps.is_empty() {
+    let key = ExploreMemoKey {
+        catalog_rev: app.catalog_rev(),
+        empty: app.apps.is_empty(),
+        preferred: SourceKind::from(app.prefs.preferred_source),
+        preferred_scope: FlatpakScope::from(app.prefs.flatpak_scope),
+        show_source_badge: app.has_multiple_sources(),
+        narrow: cx.narrow(),
+        featured: app.featured_apps(),
+        categories: app.categories_with_apps(),
+        more: app.more_apps(),
+    };
+    memo(key, build_explore_view)
+}
+
+fn build_explore_view(data: &ExploreMemoKey) -> View<Message> {
+    if data.empty {
         return empty_state("package-x-generic-symbolic", tr!("empty-catalog-title"))
             .description(tr!("empty-catalog-body"))
             .action(tr!("menu-software-sources"), Message::OpenSources)
             .into();
     }
 
-    let preferred = SourceKind::from(app.prefs.preferred_source);
-    let show_source_badge = app.has_multiple_sources();
-    let narrow = cx.narrow();
-    let side_margin = if narrow { 16.0 } else { 24.0 };
-    let (card_min, card_max) = if narrow {
-        (260.0, 600.0)
-    } else {
-        (280.0, 340.0)
-    };
-    let (cat_min, cat_max) = if narrow {
-        (160.0, 360.0)
-    } else {
-        (172.0, 220.0)
-    };
-    let mut blocks: Vec<View<Message>> = Vec::new();
+    let side_margin = if data.narrow { 16.0 } else { 24.0 };
+    let card_min = if data.narrow { 260.0 } else { 280.0 };
+    let cat_min = if data.narrow { 160.0 } else { 172.0 };
+    let mut blocks: Vec<View<Message>> = Vec::with_capacity(3);
 
-    let featured: Vec<View<Message>> = app
-        .apps
-        .iter()
-        .filter(|entry| entry.featured)
-        .take(6)
-        .map(|entry| app_card(entry, preferred, show_source_badge))
-        .collect();
-    if !featured.is_empty() {
-        blocks.push(
-            col![
-                section_heading(tr!("explore-featured")),
-                wrap_box(featured)
-                    .item_width(card_min, card_max)
-                    .spacing(12.0),
-            ]
-            .spacing(10.0)
-            .into(),
-        );
+    if let Some(featured) =
+        app_card_section(tr!("explore-featured"), &data.featured, data, card_min)
+    {
+        blocks.push(featured);
     }
-
-    let categories: Vec<View<Message>> = app
-        .categories_with_apps()
-        .iter()
-        .map(|&(category, count)| category_tile(category, count))
-        .collect();
-    if !categories.is_empty() {
-        blocks.push(
-            col![
-                section_heading(tr!("explore-categories")),
-                wrap_box(categories)
-                    .item_width(cat_min, cat_max)
-                    .spacing(10.0),
-            ]
-            .spacing(10.0)
-            .into(),
-        );
+    if let Some(categories) = category_section(&data.categories, cat_min) {
+        blocks.push(categories);
     }
-
-    let mut candidates: Vec<&crate::model::AppEntry> =
-        app.apps.iter().filter(|entry| !entry.featured).collect();
-    candidates.sort_by_key(|entry| {
-        (
-            u8::from(matches!(entry.icon, crate::model::IconSource::Fallback)),
-            u8::from(entry.summary.is_empty()),
-            u8::from(entry.screenshots.is_empty()),
-        )
-    });
-    let more_apps: Vec<View<Message>> = candidates
-        .into_iter()
-        .take(12)
-        .map(|entry| app_card(entry, preferred, show_source_badge))
-        .collect();
-    if !more_apps.is_empty() {
-        blocks.push(
-            col![
-                section_heading(tr!("explore-more")),
-                wrap_box(more_apps)
-                    .item_width(card_min, card_max)
-                    .spacing(12.0),
-            ]
-            .spacing(10.0)
-            .into(),
-        );
+    if let Some(more) = app_card_section(tr!("explore-more"), &data.more, data, card_min) {
+        blocks.push(more);
     }
 
     column(blocks)
@@ -109,6 +85,58 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
             left: side_margin,
         })
         .into()
+}
+
+fn app_card_section(
+    heading: String,
+    entries: &[Arc<AppEntry>],
+    data: &ExploreMemoKey,
+    card_min: f32,
+) -> Option<View<Message>> {
+    if entries.is_empty() {
+        return None;
+    }
+    let cards: Vec<View<Message>> = entries
+        .iter()
+        .map(|entry| {
+            app_card(
+                entry,
+                data.preferred,
+                data.preferred_scope,
+                data.show_source_badge,
+            )
+        })
+        .collect();
+    Some(
+        col![
+            section_heading(heading),
+            wrap_box(cards)
+                .item_width(card_min, EXPLORE_MAX_WIDTH)
+                .spacing(12.0),
+        ]
+        .spacing(10.0)
+        .into(),
+    )
+}
+
+fn category_section(categories: &[(Category, usize)], cat_min: f32) -> Option<View<Message>> {
+    if categories.is_empty() {
+        return None;
+    }
+    let tiles: Vec<View<Message>> = categories
+        .iter()
+        .map(|&(category, count)| category_tile(category, count))
+        .collect();
+    Some(
+        col![
+            section_heading(tr!("explore-categories")),
+            wrap_box(tiles)
+                .item_width(cat_min, EXPLORE_MAX_WIDTH)
+                .spacing(10.0),
+        ]
+        .spacing(10.0)
+        .into(),
+    )
 }
 
 fn section_heading(title: String) -> View<Message> {

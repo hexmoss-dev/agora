@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use meridian_style::DIM;
 use meridian_toolkit::{paint, prelude::*};
 
@@ -5,10 +7,52 @@ use crate::{
     app::{Agora, Message},
     format::format_bytes,
     markup::{parse_appstream_markup, render_rich_text},
-    model::{ActiveJob, AppEntry, AppId, JobPhase, OriginInfo, OriginKey, SourceKind},
+    model::{AppEntry, AppId, FlatpakScope, OriginInfo, OriginKey, SourceKind},
     tr,
-    ui::widgets::{app_icon_view, permission_row},
+    ui::widgets::{app_icon_view, inline_job_bar, permission_row},
 };
+
+struct PermissionsMemoKey {
+    app_id: AppId,
+    origin_key: OriginKey,
+    permissions_rev: u64,
+    origin: OriginInfo,
+}
+
+impl PartialEq for PermissionsMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.app_id == other.app_id
+            && self.origin_key == other.origin_key
+            && self.permissions_rev == other.permissions_rev
+    }
+}
+
+struct MetadataMemoKey {
+    catalog_rev: u64,
+    app_id: AppId,
+    origin_key: Option<OriginKey>,
+    entry: Arc<AppEntry>,
+}
+
+impl PartialEq for MetadataMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.catalog_rev == other.catalog_rev
+            && self.app_id == other.app_id
+            && self.origin_key == other.origin_key
+    }
+}
+
+struct ReleasesMemoKey {
+    catalog_rev: u64,
+    app_id: AppId,
+    entry: Arc<AppEntry>,
+}
+
+impl PartialEq for ReleasesMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.catalog_rev == other.catalog_rev && self.app_id == other.app_id
+    }
+}
 
 pub fn page(
     app: &Agora,
@@ -17,7 +61,7 @@ pub fn page(
     screenshot_index: usize,
     _cx: &Context,
 ) -> Page<Message> {
-    let Some(entry) = app.app_by_id(app_id) else {
+    let Some(entry_arc) = app.app_arc_by_id(app_id) else {
         return Page::new(
             empty_state("dialog-error-symbolic", tr!("details-missing-title"))
                 .description(tr!("details-missing-body")),
@@ -25,11 +69,13 @@ pub fn page(
         .key(("details-missing", app_id.as_str().to_owned()))
         .title(tr!("details-title-fallback"));
     };
+    let entry = entry_arc.as_ref();
 
     let preferred = SourceKind::from(app.prefs.preferred_source);
+    let preferred_scope = FlatpakScope::from(app.prefs.flatpak_scope);
     let active_origin = selected_origin
         .and_then(|key| entry.origin(key))
-        .or_else(|| entry.default_origin(preferred));
+        .or_else(|| entry.default_origin(preferred, preferred_scope));
 
     let mut page_sections: Vec<View<Message>> = vec![header_block(app, entry, active_origin)];
 
@@ -55,13 +101,36 @@ pub fn page(
     }
 
     if let Some(origin) = active_origin {
-        page_sections.push(permissions_section(origin));
+        page_sections.push(memo(
+            PermissionsMemoKey {
+                app_id: entry.id.clone(),
+                origin_key: origin.key.clone(),
+                permissions_rev: app.permissions_rev(),
+                origin: origin.clone(),
+            },
+            build_permissions_section,
+        ));
     }
 
-    page_sections.push(metadata_section(entry, active_origin));
+    page_sections.push(memo(
+        MetadataMemoKey {
+            catalog_rev: app.catalog_rev(),
+            app_id: entry.id.clone(),
+            origin_key: active_origin.map(|origin| origin.key.clone()),
+            entry: Arc::clone(&entry_arc),
+        },
+        build_metadata_section,
+    ));
 
     if !entry.releases.is_empty() {
-        page_sections.push(releases_section(entry));
+        page_sections.push(memo(
+            ReleasesMemoKey {
+                catalog_rev: app.catalog_rev(),
+                app_id: entry.id.clone(),
+                entry: Arc::clone(&entry_arc),
+            },
+            build_releases_section,
+        ));
     }
 
     Page::scrolled(sections(page_sections).margin(Insets {
@@ -133,7 +202,7 @@ fn action_bar(app: &Agora, entry: &AppEntry, active_origin: Option<&OriginInfo>)
             .into();
     };
 
-    if let Some(job) = app.job_for_target(&origin.key.stable_id()) {
+    if let Some(job) = app.job_for_origin(&origin.key) {
         return inline_job_bar(job);
     }
 
@@ -159,6 +228,7 @@ fn action_bar(app: &Agora, entry: &AppEntry, active_origin: Option<&OriginInfo>)
     let mut disabled_reason: Option<String> = None;
 
     if origin.installed {
+        let can_launch = entry.launchable_desktop_id.is_some();
         if let Some(update) = pending_update {
             let can_run = app.network_online;
             if !can_run {
@@ -171,12 +241,14 @@ fn action_bar(app: &Agora, entry: &AppEntry, active_origin: Option<&OriginInfo>)
                     .on_press(Message::UpdateItem(update.id.clone()))
                     .into(),
             );
-            buttons.push(
-                button(tr!("action-open"))
-                    .on_press(Message::LaunchApp(entry.id.clone()))
-                    .into(),
-            );
-        } else {
+            if can_launch {
+                buttons.push(
+                    button(tr!("action-open"))
+                        .on_press(Message::LaunchApp(entry.id.clone()))
+                        .into(),
+                );
+            }
+        } else if can_launch {
             buttons.push(
                 button(tr!("action-open"))
                     .suggested()
@@ -218,53 +290,6 @@ fn action_bar(app: &Agora, entry: &AppEntry, active_origin: Option<&OriginInfo>)
             .color(Paint::Foreground(DIM))
     });
     col![controls_row, ..reason_label].spacing(6.0).into()
-}
-
-fn inline_job_bar(job: &ActiveJob) -> View<Message> {
-    let fraction = job.progress.unwrap_or(0.0);
-    let pct_text = match (job.phase, job.progress) {
-        (JobPhase::Queued, _) => tr!("job-queued"),
-        (JobPhase::Authorizing, _) => tr!("job-authorizing"),
-        (JobPhase::Canceling, _) => tr!("job-canceling"),
-        (_, Some(pct)) => format!("{}%", (pct * 100.0).round() as u32),
-        (_, None) => tr!("job-working"),
-    };
-
-    let status_line = row![
-        label(job.status_text.clone())
-            .font(Font::SMALL)
-            .color(Paint::Foreground(DIM))
-            .expand_width(),
-        label(pct_text)
-            .font(Font::SMALL.tabular())
-            .color(Paint::Foreground(DIM)),
-    ]
-    .spacing(8.0);
-
-    let bar_and_cancel: View<Message> = if job.allow_cancel && job.phase != JobPhase::Canceling {
-        row![
-            progress(paint::ACCENT, fraction)
-                .align(Align::Fill, Align::Center)
-                .expand_width(),
-            button(tr!("action-cancel"))
-                .small()
-                .on_press(Message::CancelJob(job.id)),
-        ]
-        .spacing(12.0)
-        .align(Align::Fill, Align::Center)
-        .into()
-    } else {
-        col![
-            progress(paint::ACCENT, fraction).expand_width(),
-            label(tr!("job-cannot-cancel"))
-                .font(Font::SMALL)
-                .color(Paint::Foreground(DIM)),
-        ]
-        .spacing(6.0)
-        .into()
-    };
-
-    col![status_line, bar_and_cancel].spacing(6.0).into()
 }
 
 fn screenshots_block(entry: &AppEntry, active_index: usize) -> View<Message> {
@@ -339,7 +364,10 @@ fn screenshot_slide(
 ) -> View<Message> {
     let loaded = shot.display_path().is_some();
     let visual: View<Message> = if let Some(path) = shot.display_path() {
-        fitted_picture(path.clone()).expand().radius(12.0).clip()
+        fitted_picture(path.clone())
+            .aspect_fit(700.0, 340.0)
+            .radius(12.0)
+            .align(Align::Center, Align::Center)
     } else if shot.load_failed {
         col![
             icon("image-missing-symbolic", 32.0).opacity(DIM),
@@ -364,33 +392,56 @@ fn screenshot_slide(
     if !loaded {
         frame = frame.background(paint::LIST).border(1.0, paint::CARD_RIM);
     }
-    frame
-        .role(Role::Button)
-        .accessible_name(
-            shot.caption
-                .clone()
-                .unwrap_or_else(|| tr!("details-open-screenshot")),
-        )
-        .on_press(Message::OpenLightbox(entry.id.clone(), index))
-        .key(("shot", index))
-        .into()
+    if loaded {
+        frame = frame
+            .role(Role::Button)
+            .accessible_name(
+                shot.caption
+                    .clone()
+                    .unwrap_or_else(|| tr!("details-open-screenshot")),
+            )
+            .on_press(Message::OpenLightbox(entry.id.clone(), index));
+    }
+    frame.key(("shot", index)).into()
+}
+
+fn build_permissions_section(data: &PermissionsMemoKey) -> View<Message> {
+    permissions_section(&data.origin)
+}
+
+fn build_metadata_section(data: &MetadataMemoKey) -> View<Message> {
+    let active_origin = data
+        .origin_key
+        .as_ref()
+        .and_then(|key| data.entry.origin(key));
+    metadata_section(&data.entry, active_origin)
+}
+
+fn build_releases_section(data: &ReleasesMemoKey) -> View<Message> {
+    releases_section(&data.entry)
 }
 
 fn permissions_section(origin: &OriginInfo) -> View<Message> {
-    let rows: Vec<View<Message>> = match origin.key.source_kind() {
-        SourceKind::Native => vec![
+    let rows: Vec<View<Message>> = match (origin.key.source_kind(), origin.permissions.as_deref()) {
+        (SourceKind::Native, _) => vec![
             list_row(tr!("permissions-unsandboxed-title"))
                 .subtitle(tr!("permissions-unsandboxed-body"))
                 .prefix(icon("dialog-warning-symbolic", 18.0).color(paint::WARNING_TEXT))
                 .into(),
         ],
-        SourceKind::Flatpak if origin.permissions.is_empty() => vec![
+        (SourceKind::Flatpak, None) => vec![
+            list_row(tr!("permissions-unknown-title"))
+                .subtitle(tr!("permissions-unknown-body"))
+                .prefix(icon("dialog-information-symbolic", 18.0).color(Paint::Foreground(DIM)))
+                .into(),
+        ],
+        (SourceKind::Flatpak, Some([])) => vec![
             list_row(tr!("permissions-sandboxed-title"))
                 .subtitle(tr!("permissions-sandboxed-body"))
                 .prefix(icon("security-high-symbolic", 18.0).color(paint::SUCCESS_TEXT))
                 .into(),
         ],
-        SourceKind::Flatpak => origin.permissions.iter().map(permission_row).collect(),
+        (SourceKind::Flatpak, Some(items)) => items.iter().map(permission_row).collect(),
     };
     section(tr!("details-permissions")).rows(rows).into()
 }
@@ -476,9 +527,8 @@ fn releases_section(entry: &AppEntry) -> View<Message> {
             };
             let note = release
                 .description_markup
-                .as_deref()
-                .map(parse_appstream_markup)
-                .map(|blocks| render_rich_text(&blocks, Message::OpenExternalUrl));
+                .as_ref()
+                .map(|markup| memo(markup.clone(), build_description_rich_text));
             let content = col![label(title).font(Font::HEADING), ..note,]
                 .spacing(4.0)
                 .margin(Insets::xy(14.0, 10.0));
@@ -504,6 +554,13 @@ pub fn lightbox_view(app: &Agora, app_id: &AppId, index: usize) -> Option<View<M
             .expand()
             .radius(10.0)
             .margin(Insets::all(24.0)),
+        None if shot.load_failed => col![
+            icon("image-missing-symbolic", 36.0).opacity(DIM),
+            label(tr!("details-screenshot-unavailable")).color(Paint::Foreground(DIM)),
+        ]
+        .spacing(10.0)
+        .align(Align::Center, Align::Center)
+        .into(),
         None => loading_placeholder(shot.caption.clone()),
     };
 
@@ -514,25 +571,26 @@ pub fn lightbox_view(app: &Agora, app_id: &AppId, index: usize) -> Option<View<M
 
     let mut box_view = lightbox(stage, Message::CloseModal).top(top_bar);
     if count > 1 || shot.caption.is_some() {
-        let prev = icon_button("go-previous-symbolic", tr!("action-previous-screenshot"))
-            .on_toolbar()
-            .enabled(index > 0)
-            .on_press(Message::StepLightbox(-1));
-        let next = icon_button("go-next-symbolic", tr!("action-next-screenshot"))
-            .on_toolbar()
-            .enabled(index + 1 < count)
-            .on_press(Message::StepLightbox(1));
         let caption_text = shot
             .caption
             .clone()
             .unwrap_or_else(|| format!("{} / {count}", index + 1));
+        let pill_items: Vec<View<Message>> = if count > 1 {
+            let prev = icon_button("go-previous-symbolic", tr!("action-previous-screenshot"))
+                .on_toolbar()
+                .enabled(index > 0)
+                .on_press(Message::StepLightbox(-1));
+            let next = icon_button("go-next-symbolic", tr!("action-next-screenshot"))
+                .on_toolbar()
+                .enabled(index + 1 < count)
+                .on_press(Message::StepLightbox(1));
+            views![prev, label(caption_text).margin(Insets::x(8.0)), next]
+        } else {
+            views![label(caption_text).margin(Insets::xy(10.0, 4.0))]
+        };
         let bottom_bar = row![
             empty().expand_width(),
-            capsule(views![
-                prev,
-                label(caption_text).margin(Insets::x(8.0)),
-                next
-            ]),
+            capsule(pill_items),
             empty().expand_width(),
         ]
         .margin(Insets::all(16.0));

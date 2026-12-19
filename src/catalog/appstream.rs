@@ -1,13 +1,15 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use libappstream::{
     BundleKind, Component, ComponentKind, ComponentScope, IconKind, ImageKind, LaunchableKind,
     Pool, PoolFlags, ProvidedKind, ScreenshotKind, UrlKind, prelude::*,
 };
+use meridian_desktop::Icon as DesktopIcon;
 
 use crate::{
     catalog::{AppStreamRecord, FlatpakBundleRef},
     model::{AppId, AppLinks, Category, FlatpakScope, IconSource, ReleaseNote, Screenshot},
+    tr,
 };
 
 const MAX_RELEASES_PER_APP: usize = 8;
@@ -18,16 +20,32 @@ pub fn load_pool_records(load_native: bool, load_flatpak: bool) -> Vec<AppStream
     if !load_native && !load_flatpak {
         return Vec::new();
     }
-    let pool = Pool::new();
-    if let Some(locale) = active_locale() {
-        pool.set_locale(&locale);
-    }
-    let mut flags = PoolFlags::RESOLVE_ADDONS;
+    let desktop_icons = collect_desktop_icon_map();
+    let mut flags = PoolFlags::empty();
     if load_native {
         flags |= PoolFlags::LOAD_OS_CATALOG | PoolFlags::LOAD_OS_METAINFO;
     }
     if load_flatpak {
         flags |= PoolFlags::LOAD_FLATPAK;
+    }
+    let mut records = load_pool_with_flags(flags, &desktop_icons);
+    if load_flatpak
+        && !records.iter().any(|rec| rec.flatpak_bundle.is_some())
+        && has_flatpak_appstream_data()
+    {
+        tracing::info!("reloading AppStream pool with IGNORE_CACHE_AGE for Flatpak catalog");
+        records = load_pool_with_flags(flags | PoolFlags::IGNORE_CACHE_AGE, &desktop_icons);
+    }
+    records
+}
+
+fn load_pool_with_flags(
+    flags: PoolFlags,
+    desktop_icons: &HashMap<String, IconSource>,
+) -> Vec<AppStreamRecord> {
+    let pool = Pool::new();
+    if let Some(locale) = crate::i18n::active_locale() {
+        pool.set_locale(&locale);
     }
     pool.set_flags(flags);
     if let Err(error) = pool.load(libappstream::gio::Cancellable::NONE) {
@@ -39,14 +57,47 @@ pub fn load_pool_records(load_native: bool, load_flatpak: bool) -> Vec<AppStream
     let components = cbox.as_array();
     let mut records = Vec::with_capacity(components.len());
     for component in components {
-        if let Some(record) = convert_component(&component) {
+        if let Some(record) = convert_component(&component, desktop_icons) {
             records.push(record);
         }
     }
     records
 }
 
-fn convert_component(component: &Component) -> Option<AppStreamRecord> {
+fn has_flatpak_appstream_data() -> bool {
+    let candidates = [
+        PathBuf::from("/var/lib/flatpak/appstream"),
+        meridian_dirs::data_home().join("flatpak").join("appstream"),
+    ];
+    candidates.into_iter().any(|dir| {
+        std::fs::read_dir(dir)
+            .ok()
+            .and_then(|mut entries| entries.next())
+            .is_some()
+    })
+}
+
+fn collect_desktop_icon_map() -> HashMap<String, IconSource> {
+    let mut map = HashMap::new();
+    for entry in meridian_desktop::apps::all() {
+        let Some(icon) = entry.icon() else {
+            continue;
+        };
+        let source = match icon {
+            DesktopIcon::File(path) if path.is_file() => IconSource::LocalFile(path),
+            DesktopIcon::Named(name) if !name.is_empty() => IconSource::Themed(name),
+            DesktopIcon::File(_) | DesktopIcon::Named(_) => continue,
+        };
+        let normalized = AppId::normalized(entry.id()).as_str().to_ascii_lowercase();
+        map.entry(normalized).or_insert(source);
+    }
+    map
+}
+
+fn convert_component(
+    component: &Component,
+    desktop_icons: &HashMap<String, IconSource>,
+) -> Option<AppStreamRecord> {
     if !matches!(
         component.kind(),
         ComponentKind::DesktopApp | ComponentKind::WebApp | ComponentKind::ConsoleApp
@@ -68,14 +119,29 @@ fn convert_component(component: &Component) -> Option<AppStreamRecord> {
         .map(|text| text.to_string())
         .unwrap_or_default();
 
-    let flatpak_bundle = extract_flatpak_bundle(component);
+    let launchable_desktop_id = extract_launchable(component);
+    let icon = extract_icon(
+        component,
+        &id,
+        launchable_desktop_id.as_deref(),
+        desktop_icons,
+    );
+    let flatpak_bundle = extract_flatpak_bundle(component, &icon);
     let native_pkgnames: Vec<String> = component
         .pkgnames()
         .into_iter()
         .map(|pkg| pkg.to_string())
         .filter(|pkg| !pkg.is_empty())
         .collect();
-    if flatpak_bundle.is_none() && native_pkgnames.is_empty() {
+    let inferred_pkgnames = if flatpak_bundle.is_none()
+        && native_pkgnames.is_empty()
+        && launchable_desktop_id.is_some()
+    {
+        infer_native_pkgnames(component, &id)
+    } else {
+        Vec::new()
+    };
+    if flatpak_bundle.is_none() && native_pkgnames.is_empty() && inferred_pkgnames.is_empty() {
         return None;
     }
 
@@ -96,7 +162,6 @@ fn convert_component(component: &Component) -> Option<AppStreamRecord> {
         _ => FlatpakScope::System,
     };
 
-    let launchable_desktop_id = extract_launchable(component);
     let aliases = extract_aliases(component, launchable_desktop_id.as_deref());
 
     Some(AppStreamRecord {
@@ -109,13 +174,14 @@ fn convert_component(component: &Component) -> Option<AppStreamRecord> {
         license: component.project_license().map(|val| val.to_string()),
         age_rating: extract_age_rating(component),
         categories: extract_categories(component),
-        icon: extract_icon(component),
+        icon,
         screenshots: extract_screenshots(component),
         releases: extract_releases(component),
         links: extract_links(component),
         launchable_desktop_id,
         flatpak_bundle,
         native_pkgnames,
+        inferred_pkgnames,
         origin_name: component
             .origin()
             .map(|val| val.to_string())
@@ -127,17 +193,21 @@ fn convert_component(component: &Component) -> Option<AppStreamRecord> {
     })
 }
 
-fn extract_flatpak_bundle(component: &Component) -> Option<FlatpakBundleRef> {
+fn extract_flatpak_bundle(component: &Component, icon: &IconSource) -> Option<FlatpakBundleRef> {
     let bundle = component.bundle(BundleKind::Flatpak)?;
     let ref_name = bundle.id()?.to_string();
     if ref_name.is_empty() {
         return None;
     }
-    let remote = component
+    let remote_from_icon = match icon {
+        IconSource::LocalFile(path) => remote_name_from_icon_path(path),
+        _ => None,
+    };
+    let origin = component
         .origin()
         .map(|val| val.to_string())
-        .filter(|val| !val.is_empty())
-        .unwrap_or_else(|| "flathub".to_owned());
+        .filter(|val| !val.is_empty() && !val.eq_ignore_ascii_case("flatpak"));
+    let remote = remote_from_icon.or(origin).unwrap_or_default();
     let branch = component
         .branch()
         .map(|val| val.to_string())
@@ -147,6 +217,40 @@ fn extract_flatpak_bundle(component: &Component) -> Option<FlatpakBundleRef> {
         remote,
         branch,
     })
+}
+
+fn remote_name_from_icon_path(path: &std::path::Path) -> Option<String> {
+    let components: Vec<&str> = path.iter().filter_map(|part| part.to_str()).collect();
+    for window in components.windows(3) {
+        if window[0] == "flatpak" && window[1] == "appstream" && !window[2].is_empty() {
+            return Some(window[2].to_owned());
+        }
+    }
+    None
+}
+
+fn infer_native_pkgnames(component: &Component, id: &AppId) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut push = |raw: &str| {
+        let candidate = raw.trim().to_ascii_lowercase();
+        if !candidate.is_empty()
+            && candidate
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '+'))
+            && !candidates.contains(&candidate)
+        {
+            candidates.push(candidate);
+        }
+    };
+    if let Some(provided) = component.provided_for_kind(ProvidedKind::Binary) {
+        for item in provided.items() {
+            push(item.as_str());
+        }
+    }
+    if let Some(last) = id.as_str().rsplit('.').next() {
+        push(last);
+    }
+    candidates
 }
 
 fn extract_categories(component: &Component) -> Vec<Category> {
@@ -161,19 +265,25 @@ fn extract_categories(component: &Component) -> Vec<Category> {
     categories
 }
 
-fn extract_icon(component: &Component) -> IconSource {
+fn extract_icon(
+    component: &Component,
+    id: &AppId,
+    launchable_desktop_id: Option<&str>,
+    desktop_icons: &HashMap<String, IconSource>,
+) -> IconSource {
     let icons = component.icons();
-    let best_local = icons
+    let mut local_candidates: Vec<(u32, PathBuf)> = icons
         .iter()
         .filter(|icon| matches!(icon.kind(), IconKind::Cached | IconKind::Local))
-        .filter_map(|icon| {
-            let path = PathBuf::from(icon.filename()?.as_str());
-            path.is_file().then_some((icon.width(), path))
-        })
-        .max_by_key(|(width, _)| *width)
-        .map(|(_, path)| IconSource::LocalFile(path));
-    if let Some(local) = best_local {
-        return local;
+        .filter_map(|icon| Some((icon.width(), PathBuf::from(icon.filename()?.as_str()))))
+        .collect();
+    local_candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
+    if let Some(path) = local_candidates
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| path.is_file())
+    {
+        return IconSource::LocalFile(path);
     }
     if let Some(stock) = component
         .icon_stock()
@@ -182,6 +292,15 @@ fn extract_icon(component: &Component) -> IconSource {
         .filter(|name| !name.is_empty())
     {
         return IconSource::Themed(stock);
+    }
+    if let Some(desktop_id) = launchable_desktop_id {
+        let key = AppId::normalized(desktop_id).as_str().to_ascii_lowercase();
+        if let Some(found) = desktop_icons.get(&key) {
+            return found.clone();
+        }
+    }
+    if let Some(found) = desktop_icons.get(&id.as_str().to_ascii_lowercase()) {
+        return found.clone();
     }
     let remote = icons
         .iter()
@@ -309,21 +428,32 @@ fn extract_age_rating(component: &Component) -> Option<String> {
         .or_else(|| component.content_rating("oars-1.0"))?;
     let age = rating.minimum_age();
     Some(if age == 0 {
-        "All Ages".to_owned()
+        tr!("age-rating-all")
     } else {
         format!("{age}+")
     })
 }
 
-fn active_locale() -> Option<String> {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(raw) = std::env::var(var) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
-                let base = trimmed.split('.').next().unwrap_or(trimmed);
-                return Some(base.to_owned());
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_flatpak_remote_name_from_appstream_icon_path() {
+        let sys = PathBuf::from(
+            "/var/lib/flatpak/appstream/flathub/aarch64/active/icons/flatpak/64x64/org.example.App.png",
+        );
+        assert_eq!(remote_name_from_icon_path(&sys).as_deref(), Some("flathub"));
+
+        let user = PathBuf::from(
+            "/home/user/.local/share/flatpak/appstream/flathub-beta/x86_64/active/icons/64x64/app.png",
+        );
+        assert_eq!(
+            remote_name_from_icon_path(&user).as_deref(),
+            Some("flathub-beta")
+        );
+
+        let os = PathBuf::from("/usr/share/app-info/icons/fedora/64x64/firefox.png");
+        assert_eq!(remote_name_from_icon_path(&os), None);
     }
-    None
 }

@@ -10,6 +10,7 @@ use meridian_toolkit::{
     settings::Settings,
 };
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::{
     backend::{flatpak, packagekit::PackageKitClient, power},
@@ -17,6 +18,12 @@ use crate::{
     settings::AgoraPreferences,
     tr,
 };
+
+#[derive(Debug, Error)]
+enum UpdateCheckError {
+    #[error("notification failed: {0}")]
+    Notify(String),
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct LastNotified {
@@ -50,7 +57,7 @@ pub fn run_check_updates() -> ExitCode {
     }
 }
 
-async fn check_and_notify() -> Result<(), String> {
+async fn check_and_notify() -> Result<(), UpdateCheckError> {
     let settings = Settings::of(APP_ID);
     let prefs: AgoraPreferences = settings.get();
     if !prefs.auto_check_updates {
@@ -71,9 +78,12 @@ async fn check_and_notify() -> Result<(), String> {
     };
 
     if let Ok(pk) = PackageKitClient::connect().await {
-        let _ = pk.refresh_cache(false, true).await;
-        if let Ok(native_updates) = pk.list_updates(true).await {
-            updates.extend(native_updates);
+        if let Err(error) = pk.refresh_cache(false, true).await {
+            tracing::debug!("background PackageKit cache refresh failed: {error}");
+        }
+        match pk.list_updates(true).await {
+            Ok(native_updates) => updates.extend(native_updates),
+            Err(error) => tracing::warn!("background PackageKit update query failed: {error}"),
         }
     }
 
@@ -82,7 +92,9 @@ async fn check_and_notify() -> Result<(), String> {
     let current = fingerprint_updates(&updates);
 
     if current.is_empty() {
-        let _ = write_last_notified(&state_path, &LastNotified::default());
+        if let Err(error) = write_last_notified(&state_path, &LastNotified::default()) {
+            tracing::warn!("could not clear last-notified update state: {error}");
+        }
         return Ok(());
     }
 
@@ -111,9 +123,14 @@ async fn check_and_notify() -> Result<(), String> {
         })
         .default_action("app.show-updates")
         .button(tr!("action-open-updates"), "app.show-updates");
-    notifier.send(&note).await.map_err(|err| err.to_string())?;
+    notifier
+        .send(&note)
+        .await
+        .map_err(|err| UpdateCheckError::Notify(err.to_string()))?;
 
-    let _ = write_last_notified(&state_path, &LastNotified { items: current });
+    if let Err(error) = write_last_notified(&state_path, &LastNotified { items: current }) {
+        tracing::warn!("could not persist last-notified update state: {error}");
+    }
     Ok(())
 }
 
@@ -202,7 +219,7 @@ mod tests {
         assert!(should_notify(&first, &newer));
         assert!(!should_notify(&first, &[]));
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("last-notified.toml");
         write_last_notified(
             &file,
@@ -210,7 +227,7 @@ mod tests {
                 items: first.clone(),
             },
         )
-        .unwrap();
+        .expect("write last notified");
         assert_eq!(read_last_notified(&file).items, first);
     }
 }

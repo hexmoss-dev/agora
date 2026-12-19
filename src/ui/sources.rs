@@ -3,6 +3,7 @@ use meridian_toolkit::prelude::*;
 
 use crate::{
     app::{Agora, Message},
+    backend::local::validate_remote_name,
     model::{BackendAvailability, FlatpakScope, RepoKind, RepoSource},
     tr,
 };
@@ -82,7 +83,21 @@ pub fn add_remote_dialog(
     error: Option<&str>,
 ) -> View<Message> {
     let selected_scope = usize::from(scope == FlatpakScope::System);
-    let can_submit = !name.trim().is_empty() && url.trim().starts_with("https://");
+    let name_trimmed = name.trim();
+    let name_invalid_inline =
+        !name_trimmed.is_empty() && validate_remote_name(name_trimmed).is_err();
+    let name_valid = !name_trimmed.is_empty() && !name_invalid_inline;
+    let can_submit = name_valid && url.trim().starts_with("https://");
+
+    let mut name_row = entry_row(
+        tr!("remote-name-label"),
+        entry(name)
+            .placeholder("flathub")
+            .on_input(Message::AddRemoteName),
+    );
+    if name_invalid_inline {
+        name_row = name_row.error(tr!("remote-name-invalid"));
+    }
 
     let mut url_row = entry_row(
         tr!("remote-url-label"),
@@ -91,16 +106,15 @@ pub fn add_remote_dialog(
             .on_input(Message::AddRemoteUrl),
     );
     if let Some(err) = error {
-        url_row = url_row.error(err);
+        if !name_invalid_inline && err.contains(&tr!("remote-name-invalid")) {
+            name_row = name_row.error(err);
+        } else {
+            url_row = url_row.error(err);
+        }
     }
 
     let form = card_list(views![
-        entry_row(
-            tr!("remote-name-label"),
-            entry(name)
-                .placeholder("flathub")
-                .on_input(Message::AddRemoteName),
-        ),
+        name_row,
         url_row,
         combo_row(
             tr!("flatpak-install-scope"),

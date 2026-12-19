@@ -1,19 +1,22 @@
 use std::{
     collections::HashSet,
-    fs::{self, File},
-    io::Read,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+use gio::prelude::CancellableExt;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     backend::{
         flatpak_dl::{
             self, Installation, ProgressSnapshot, RefKind, Transaction, TransactionHooks,
         },
+        local::{derive_remote_id, read_bounded_descriptor, validate_remote_name},
         permissions::parse_flatpak_permissions,
     },
     catalog::{
@@ -22,12 +25,16 @@ use crate::{
     },
     model::{
         ActiveJob, AppId, BackendAvailability, BackendError, FlatpakScope, IconSource, JobKind,
-        JobPhase, LocalFileKind, LocalPackageInfo, OriginKey, PendingUpdate, RepoKind, RepoSource,
-        RuntimeEntry, UpdateSeverity,
+        JobPhase, LocalFileKind, LocalPackageInfo, OriginKey, PendingUpdate, PermissionItem,
+        RepoKind, RepoSource, RuntimeEntry, UpdateSeverity,
     },
+    tr,
 };
 
 const PROGRESS_INTERVAL_MS: u32 = 100;
+const FLATPAK_ERROR_PERMISSION_DENIED: i32 = 22;
+const FLATPAK_ERROR_AUTHENTICATION_FAILED: i32 = 23;
+const FLATPAK_ERROR_NOT_AUTHORIZED: i32 = 24;
 
 pub fn availability() -> BackendAvailability {
     flatpak_dl::availability()
@@ -38,7 +45,7 @@ pub fn is_available() -> bool {
 }
 
 pub fn open_installation(scope: FlatpakScope) -> Result<Installation, BackendError> {
-    let api = flatpak_dl::api().map_err(|reason| BackendError::Unavailable(reason.to_owned()))?;
+    let api = flatpak_dl::api().map_err(|err| BackendError::Unavailable(err.to_string()))?;
     let result = match scope {
         FlatpakScope::User => Installation::open_user(api),
         FlatpakScope::System => Installation::open_system(api),
@@ -46,82 +53,152 @@ pub fn open_installation(scope: FlatpakScope) -> Result<Installation, BackendErr
     result.map_err(|err| BackendError::Unavailable(format!("Flatpak {scope:?}: {err}")))
 }
 
-pub fn list_installed() -> (Vec<FlatpakInstalledState>, Vec<RuntimeEntry>) {
-    if !is_available() {
-        return (Vec::new(), Vec::new());
+pub struct LocalFlatpakSnapshot {
+    pub availability: BackendAvailability,
+    pub installed: Vec<FlatpakInstalledState>,
+    pub runtimes: Vec<RuntimeEntry>,
+    pub repos: Vec<RepoSource>,
+}
+
+pub fn load_local_snapshot(include_unused: bool) -> LocalFlatpakSnapshot {
+    let availability = availability();
+    if !availability.is_available() {
+        return LocalFlatpakSnapshot {
+            availability,
+            installed: Vec::new(),
+            runtimes: Vec::new(),
+            repos: Vec::new(),
+        };
     }
-    let mut apps = Vec::new();
+
+    let mut installed = Vec::new();
     let mut runtimes = Vec::new();
+    let mut repos = Vec::new();
 
     for scope in [FlatpakScope::User, FlatpakScope::System] {
         let Ok(inst) = open_installation(scope) else {
             continue;
         };
-        let unused_refs: HashSet<String> = inst
-            .list_unused_ref_names(None)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let Ok(refs) = inst.list_installed_refs() else {
-            continue;
+        let unused_refs: HashSet<String> = if include_unused {
+            inst.list_unused_ref_names(None)
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        } else {
+            HashSet::new()
         };
-        for item in refs {
-            match item.kind {
-                RefKind::App => {
-                    let permissions = item
-                        .metadata_ini
-                        .as_deref()
-                        .map(parse_flatpak_permissions)
-                        .unwrap_or_default();
-                    let name = item
-                        .appdata_name
-                        .filter(|val| !val.is_empty())
-                        .unwrap_or_else(|| item.name.clone());
-                    apps.push(FlatpakInstalledState {
-                        app_id: AppId::normalized(&item.name),
-                        name,
-                        summary: item.appdata_summary.unwrap_or_default(),
-                        scope,
-                        remote: item.origin,
-                        ref_name: item.ref_name,
-                        branch: item.branch,
-                        version: item.appdata_version.filter(|val| !val.is_empty()),
-                        installed_size: item.installed_size,
-                        eol: item.eol,
-                        permissions,
-                    });
-                }
-                RefKind::Runtime => {
-                    let name = item
-                        .appdata_name
-                        .filter(|val| !val.is_empty())
-                        .unwrap_or_else(|| item.name.clone());
-                    let is_addon = item.name.contains(".Locale")
-                        || item.name.contains(".GL.")
-                        || item.name.contains(".Extension.")
-                        || item.name.contains(".Theme.");
-                    let unused = unused_refs.contains(&item.ref_name);
-                    runtimes.push(RuntimeEntry {
-                        id: item.name,
-                        name,
-                        version: item
-                            .appdata_version
-                            .filter(|val| !val.is_empty())
-                            .unwrap_or_else(|| item.branch.clone()),
-                        branch: item.branch,
-                        remote: item.origin,
-                        scope,
-                        installed_size: item.installed_size,
-                        is_addon,
-                        unused,
-                    });
-                }
-                RefKind::Other => {}
-            }
+        if let Ok(refs) = inst.list_installed_refs_light() {
+            collect_installed_refs(scope, refs, &unused_refs, &mut installed, &mut runtimes);
+        }
+        if let Ok(found_remotes) = inst.list_remotes() {
+            collect_remotes(scope, found_remotes, &mut repos);
         }
     }
 
-    (apps, runtimes)
+    LocalFlatpakSnapshot {
+        availability,
+        installed,
+        runtimes,
+        repos,
+    }
+}
+
+fn collect_installed_refs(
+    scope: FlatpakScope,
+    refs: Vec<flatpak_dl::InstalledRefInfo>,
+    unused_refs: &HashSet<String>,
+    apps: &mut Vec<FlatpakInstalledState>,
+    runtimes: &mut Vec<RuntimeEntry>,
+) {
+    for item in refs {
+        match item.kind {
+            RefKind::App => {
+                let permissions = item.metadata_ini.as_deref().map(parse_flatpak_permissions);
+                let name = item
+                    .appdata_name
+                    .filter(|val| !val.is_empty())
+                    .unwrap_or_else(|| item.name.clone());
+                apps.push(FlatpakInstalledState {
+                    app_id: AppId::normalized(&item.name),
+                    name,
+                    summary: item.appdata_summary.unwrap_or_default(),
+                    scope,
+                    remote: item.origin,
+                    ref_name: item.ref_name,
+                    branch: item.branch,
+                    version: item.appdata_version.filter(|val| !val.is_empty()),
+                    installed_size: item.installed_size,
+                    eol: item.eol,
+                    permissions,
+                });
+            }
+            RefKind::Runtime => {
+                let name = item
+                    .appdata_name
+                    .filter(|val| !val.is_empty())
+                    .unwrap_or_else(|| item.name.clone());
+                let is_addon = item.name.contains(".Locale")
+                    || item.name.contains(".GL.")
+                    || item.name.contains(".Extension.")
+                    || item.name.contains(".Theme.");
+                let unused = unused_refs.contains(&item.ref_name);
+                runtimes.push(RuntimeEntry {
+                    id: item.name,
+                    name,
+                    version: item
+                        .appdata_version
+                        .filter(|val| !val.is_empty())
+                        .unwrap_or_else(|| item.branch.clone()),
+                    branch: item.branch,
+                    remote: item.origin,
+                    scope,
+                    installed_size: item.installed_size,
+                    is_addon,
+                    unused,
+                });
+            }
+            RefKind::Other => {}
+        }
+    }
+}
+
+fn collect_remotes(
+    scope: FlatpakScope,
+    remotes: Vec<flatpak_dl::RemoteInfo>,
+    repos: &mut Vec<RepoSource>,
+) {
+    for remote in remotes {
+        let title = remote
+            .title
+            .filter(|val| !val.is_empty())
+            .unwrap_or_else(|| remote.id.clone());
+        repos.push(RepoSource {
+            id: remote.id,
+            title,
+            url: remote.url,
+            description: remote.comment.or(remote.description),
+            enabled: !remote.disabled,
+            kind: RepoKind::Flatpak(scope),
+        });
+    }
+}
+
+pub fn list_unused_ref_keys() -> HashSet<(FlatpakScope, String)> {
+    if !is_available() {
+        return HashSet::new();
+    }
+    let mut keys = HashSet::new();
+    for scope in [FlatpakScope::User, FlatpakScope::System] {
+        let Ok(inst) = open_installation(scope) else {
+            continue;
+        };
+        for ref_name in inst.list_unused_ref_names(None).unwrap_or_default() {
+            if let Some((_, name, _, branch)) = parse_flatpak_ref_parts(&ref_name) {
+                keys.insert((scope, format!("{name}/{}", branch.unwrap_or_default())));
+            }
+        }
+    }
+    keys
 }
 
 pub fn list_remotes() -> Vec<RepoSource> {
@@ -133,28 +210,14 @@ pub fn list_remotes() -> Vec<RepoSource> {
         let Ok(inst) = open_installation(scope) else {
             continue;
         };
-        let Ok(remotes) = inst.list_remotes() else {
-            continue;
-        };
-        for remote in remotes {
-            let title = remote
-                .title
-                .filter(|val| !val.is_empty())
-                .unwrap_or_else(|| remote.id.clone());
-            repos.push(RepoSource {
-                id: remote.id,
-                title,
-                url: remote.url,
-                description: remote.comment.or(remote.description),
-                enabled: !remote.disabled,
-                kind: RepoKind::Flatpak(scope),
-            });
+        if let Ok(remotes) = inst.list_remotes() {
+            collect_remotes(scope, remotes, &mut repos);
         }
     }
     repos
 }
 
-pub fn list_updates(refresh_appstream: bool) -> Vec<PendingUpdate> {
+pub fn list_updates(refresh_remote: bool) -> Vec<PendingUpdate> {
     if !is_available() {
         return Vec::new();
     }
@@ -163,14 +226,14 @@ pub fn list_updates(refresh_appstream: bool) -> Vec<PendingUpdate> {
         let Ok(inst) = open_installation(scope) else {
             continue;
         };
-        if refresh_appstream {
+        if refresh_remote {
             refresh_installation_appstream(&inst);
         }
         let Ok(refs) = inst.list_refs_for_update() else {
             continue;
         };
         for item in refs {
-            let download_size = (!item.origin.is_empty())
+            let download_size = (refresh_remote && !item.origin.is_empty())
                 .then(|| {
                     inst.fetch_remote_download_size(
                         &item.origin,
@@ -186,10 +249,7 @@ pub fn list_updates(refresh_appstream: bool) -> Vec<PendingUpdate> {
                 .appdata_name
                 .filter(|val| !val.is_empty())
                 .unwrap_or_else(|| item.name.clone());
-            let new_version = item.latest_commit.map_or_else(
-                || item.branch.clone(),
-                |commit| commit.chars().take(8).collect(),
-            );
+            let new_version = item.branch.clone();
             let origin = OriginKey::Flatpak {
                 scope,
                 remote: item.origin,
@@ -219,6 +279,37 @@ pub fn list_updates(refresh_appstream: bool) -> Vec<PendingUpdate> {
     updates
 }
 
+pub fn fetch_permissions(
+    scope: FlatpakScope,
+    remote: &str,
+    ref_name: &str,
+    installed: bool,
+) -> Option<Vec<PermissionItem>> {
+    if !is_available() {
+        return None;
+    }
+    let inst = open_installation(scope).ok()?;
+    if installed && let Some(metadata) = inst.load_installed_metadata_for_ref(ref_name) {
+        return Some(parse_flatpak_permissions(&metadata));
+    }
+    let (kind, name, arch, branch) = parse_flatpak_ref_parts(ref_name)?;
+    let metadata = inst.fetch_remote_metadata(remote, kind, name, arch, branch)?;
+    Some(parse_flatpak_permissions(&metadata))
+}
+
+fn parse_flatpak_ref_parts(ref_name: &str) -> Option<(RefKind, &str, Option<&str>, Option<&str>)> {
+    let mut parts = ref_name.split('/');
+    let kind = match parts.next()? {
+        "app" => RefKind::App,
+        "runtime" => RefKind::Runtime,
+        _ => return None,
+    };
+    let name = parts.next().filter(|s| !s.is_empty())?;
+    let arch = parts.next().filter(|s| !s.is_empty());
+    let branch = parts.next().filter(|s| !s.is_empty());
+    Some((kind, name, arch, branch))
+}
+
 fn refresh_installation_appstream(inst: &Installation) {
     let Ok(remotes) = inst.list_remotes() else {
         return;
@@ -233,6 +324,7 @@ fn refresh_installation_appstream(inst: &Installation) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransactionSpec {
     pub job_id: u64,
     pub target_key: String,
@@ -242,6 +334,7 @@ pub struct TransactionSpec {
     pub action: FlatpakAction,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FlatpakAction {
     Install {
         remote: String,
@@ -261,10 +354,17 @@ pub fn run_transaction(
     cancellable: &gio::Cancellable,
     on_progress: impl Fn(ActiveJob) + Send + Sync + 'static,
 ) -> Result<String, BackendError> {
+    if cancellable.is_cancelled() {
+        return Err(BackendError::Canceled);
+    }
     if let FlatpakAction::InstallLocal(ref info) = spec.action
         && info.kind == LocalFileKind::FlatpakRepo
     {
-        return add_remote_from_file(spec.scope, &info.path, &info.name);
+        let remote_id = match info.id.as_deref() {
+            Some(id) => validate_remote_name(id)?,
+            None => derive_remote_id(&info.path, &info.name)?,
+        };
+        return add_remote_from_file(spec.scope, &info.path, &remote_id, &info.name);
     }
 
     let inst = open_installation(spec.scope)?;
@@ -273,16 +373,39 @@ pub fn run_transaction(
     tx.add_default_dependency_sources();
 
     let delete_data_app = populate_transaction(&inst, &tx, &spec.action, cancellable)?;
+    if cancellable.is_cancelled() {
+        return Err(BackendError::Canceled);
+    }
     if tx.is_empty() {
-        return Ok(format!("{} is already up to date", spec.title));
+        return Ok(tr!("toast-already-up-to-date", name = spec.title.as_str()));
     }
 
     let continue_on_error =
         matches!(spec.action, FlatpakAction::UpdateRefs(ref refs) if refs.len() > 1);
-    wire_transaction_signals(&tx, spec, continue_on_error, on_progress);
+    let op_errors = Arc::new(Mutex::new(Vec::<String>::new()));
+    wire_transaction_signals(
+        &tx,
+        spec,
+        cancellable,
+        continue_on_error,
+        Arc::clone(&op_errors),
+        on_progress,
+    );
 
     tx.run(Some(cancellable))
         .map_err(|err| map_glib_error(&err))?;
+
+    let failures = op_errors
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    if !failures.is_empty() {
+        return Err(BackendError::Failed(tr!(
+            "error-partial-update-failed",
+            count = failures.len() as u64,
+            detail = failures.join("; ")
+        )));
+    }
 
     if let Some(app_id) = delete_data_app
         && let Err(error) = delete_app_data_dir(&app_id)
@@ -291,10 +414,12 @@ pub fn run_transaction(
     }
 
     Ok(match spec.kind {
-        JobKind::Install | JobKind::InstallLocal => format!("{} installed", spec.title),
-        JobKind::Remove => format!("{} uninstalled", spec.title),
-        JobKind::RemoveUnused => "Unused runtimes removed".to_owned(),
-        _ => format!("{} updated", spec.title),
+        JobKind::Install | JobKind::InstallLocal => {
+            tr!("toast-installed", name = spec.title.as_str())
+        }
+        JobKind::Remove => tr!("toast-uninstalled", name = spec.title.as_str()),
+        JobKind::RemoveUnused => tr!("toast-unused-removed"),
+        _ => tr!("toast-updated", name = spec.title.as_str()),
     })
 }
 
@@ -334,7 +459,11 @@ fn populate_transaction(
                 .list_unused_ref_names(Some(cancellable))
                 .map_err(|err| map_glib_error(&err))?;
             for ref_name in unused {
-                let _ = tx.add_uninstall(&ref_name);
+                if let Err(error) = tx.add_uninstall(&ref_name) {
+                    tracing::warn!(
+                        "could not queue unused runtime {ref_name} for removal: {error}"
+                    );
+                }
             }
             Ok(None)
         }
@@ -358,7 +487,9 @@ fn add_local_install_op(tx: &Transaction, info: &LocalPackageInfo) -> Result<(),
 fn wire_transaction_signals(
     tx: &Transaction,
     spec: &TransactionSpec,
+    cancellable: &gio::Cancellable,
     continue_on_error: bool,
+    op_errors: Arc<Mutex<Vec<String>>>,
     on_progress: impl Fn(ActiveJob) + Send + Sync + 'static,
 ) {
     let progress_cb = Arc::new(on_progress);
@@ -372,26 +503,31 @@ fn wire_transaction_signals(
 
     let total_for_prog = Arc::clone(&total_ops);
     let done_for_prog = Arc::clone(&completed_ops);
+    let cancel_for_prog = cancellable.clone();
     let job_id = spec.job_id;
     let target_key = spec.target_key.clone();
     let title = spec.title.clone();
     let kind = spec.kind;
     let on_snapshot = Arc::new(move |snap: ProgressSnapshot| {
+        if cancel_for_prog.is_cancelled() {
+            return;
+        }
         let step_count = total_for_prog.load(Ordering::Relaxed).max(1) as f32;
         let finished = done_for_prog.load(Ordering::Relaxed) as f32;
         let op_frac = (snap.progress.clamp(0, 100) as f32) / 100.0;
         let overall = ((finished + op_frac) / step_count).clamp(0.0, 1.0);
         let status_text = snap.status.unwrap_or_else(|| title.clone());
+        let phase = if snap.estimating || snap.progress < 100 {
+            JobPhase::Downloading
+        } else {
+            JobPhase::Applying
+        };
         progress_cb(ActiveJob {
             id: job_id,
             target_key: target_key.clone(),
             title: title.clone(),
             kind,
-            phase: if snap.estimating {
-                JobPhase::Downloading
-            } else {
-                JobPhase::Applying
-            },
+            phase,
             progress: Some(overall),
             status_text,
             allow_cancel: true,
@@ -403,11 +539,18 @@ fn wire_transaction_signals(
         done_for_finish.fetch_add(1, Ordering::Relaxed);
     });
 
+    let on_operation_error = Arc::new(move |message: String| {
+        if let Ok(mut guard) = op_errors.lock() {
+            guard.push(message);
+        }
+    });
+
     tx.connect_signals(TransactionHooks {
         update_interval_ms: PROGRESS_INTERVAL_MS,
         on_ready,
         on_progress: on_snapshot,
         on_operation_done,
+        on_operation_error,
         continue_on_error,
     });
 }
@@ -419,16 +562,7 @@ pub fn toggle_remote(scope: FlatpakScope, name: &str, enabled: bool) -> Result<(
 }
 
 pub fn add_remote(scope: FlatpakScope, name: &str, url: &str) -> Result<(), BackendError> {
-    let trimmed_name = name.trim();
-    if trimmed_name.is_empty()
-        || !trimmed_name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    {
-        return Err(BackendError::InvalidInput(
-            "Remote name may contain only letters, digits, '.', '-', and '_'".to_owned(),
-        ));
-    }
+    let valid_name = validate_remote_name(name)?;
     let validated =
         validate_media_url(url).map_err(|err| BackendError::InvalidInput(err.to_string()))?;
     let inst = open_installation(scope)?;
@@ -438,10 +572,10 @@ pub fn add_remote(scope: FlatpakScope, name: &str, url: &str) -> Result<(), Back
     if is_repo_file {
         let bytes = download_https_bounded(validated.as_str(), MAX_DESCRIPTOR_BYTES)
             .map_err(|err| BackendError::Network(err.to_string()))?;
-        inst.add_remote_bytes(trimmed_name, bytes)
+        inst.add_remote_bytes(&valid_name, bytes)
             .map_err(|err| map_glib_error(&err))
     } else {
-        inst.add_remote_url(trimmed_name, validated.as_str())
+        inst.add_remote_url(&valid_name, validated.as_str())
             .map_err(|err| map_glib_error(&err))
     }
 }
@@ -454,42 +588,22 @@ pub fn remove_remote(scope: FlatpakScope, name: &str) -> Result<(), BackendError
 fn add_remote_from_file(
     scope: FlatpakScope,
     path: &Path,
-    name: &str,
+    remote_id: &str,
+    display_name: &str,
 ) -> Result<String, BackendError> {
     let bytes = read_bounded_descriptor(path)?;
     let inst = open_installation(scope)?;
-    inst.add_remote_bytes(name, bytes)
+    inst.add_remote_bytes(remote_id, bytes)
         .map_err(|err| map_glib_error(&err))?;
-    Ok(format!("{name} added"))
+    Ok(tr!("toast-remote-added", name = display_name))
 }
 
-fn read_bounded_descriptor(path: &Path) -> Result<Vec<u8>, BackendError> {
-    let file = File::open(path).map_err(|err| BackendError::InvalidInput(err.to_string()))?;
-    let meta = file
-        .metadata()
-        .map_err(|err| BackendError::InvalidInput(err.to_string()))?;
-    if !meta.is_file() {
-        return Err(BackendError::InvalidInput(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_DESCRIPTOR_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|err| BackendError::InvalidInput(err.to_string()))?;
-    if buf.len() as u64 > MAX_DESCRIPTOR_BYTES {
-        return Err(BackendError::InvalidInput(format!(
-            "{} exceeds 1 MB descriptor limit",
-            path.display()
-        )));
-    }
-    Ok(buf)
-}
-
-fn delete_app_data_dir(app_id: &str) -> std::io::Result<()> {
+fn delete_app_data_dir(app_id: &str) -> io::Result<()> {
     if !is_safe_app_id(app_id) {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to delete invalid app ID {app_id}"),
+        ));
     }
     let dir: PathBuf = meridian_dirs::home().join(".var").join("app").join(app_id);
     if let Ok(meta) = fs::symlink_metadata(&dir)
@@ -501,17 +615,43 @@ fn delete_app_data_dir(app_id: &str) -> std::io::Result<()> {
 }
 
 pub fn is_safe_app_id(app_id: &str) -> bool {
-    !app_id.is_empty()
-        && app_id.contains('.')
-        && !app_id.contains("..")
-        && app_id
+    let mut segments = app_id.split('.');
+    let mut count = 0_usize;
+    for segment in &mut segments {
+        let Some(first) = segment.chars().next() else {
+            return false;
+        };
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return false;
+        }
+        if !segment
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
 }
 
 fn map_glib_error(error: &glib::Error) -> BackendError {
     if error.matches(gio::IOErrorEnum::Cancelled) {
         return BackendError::Canceled;
+    }
+    if error.matches(gio::IOErrorEnum::PermissionDenied) {
+        return BackendError::AuthorizationDenied;
+    }
+    if let Ok(api) = flatpak_dl::api()
+        && error.domain() == api.error_quark()
+        && matches!(
+            error.code(),
+            FLATPAK_ERROR_PERMISSION_DENIED
+                | FLATPAK_ERROR_AUTHENTICATION_FAILED
+                | FLATPAK_ERROR_NOT_AUTHORIZED
+        )
+    {
+        return BackendError::AuthorizationDenied;
     }
     let text = error.message().to_owned();
     if text.to_lowercase().contains("not authorized") {
@@ -532,6 +672,26 @@ mod tests {
         assert!(!is_safe_app_id("../etc"));
         assert!(!is_safe_app_id("foo/bar"));
         assert!(!is_safe_app_id("nodot"));
+        assert!(!is_safe_app_id(".hidden.app"));
+        assert!(!is_safe_app_id("org.example."));
+        assert!(!is_safe_app_id("org..example"));
         assert!(!is_safe_app_id(""));
+        assert!(delete_app_data_dir("../etc").is_err());
+    }
+
+    #[test]
+    fn parses_flatpak_ref_parts_correctly() {
+        let parsed = parse_flatpak_ref_parts("app/org.blender.Blender/x86_64/stable")
+            .expect("valid app ref");
+        assert_eq!(
+            parsed,
+            (
+                RefKind::App,
+                "org.blender.Blender",
+                Some("x86_64"),
+                Some("stable")
+            )
+        );
+        assert!(parse_flatpak_ref_parts("invalid/ref").is_none());
     }
 }

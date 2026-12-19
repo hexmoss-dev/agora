@@ -26,19 +26,14 @@ glib = "0.21"
 hex = "0.4"
 jiff = "1"
 libappstream = "0.4"
-libc = "0.2"
 libloading = "0.8"
-meridian-config = { path = "../meridian/crates/meridian-config" }
-meridian-desktop = { path = "../meridian/crates/meridian-desktop" }
-meridian-dirs = { path = "../meridian/crates/meridian-dirs" }
-meridian-i18n = { path = "../meridian/crates/meridian-i18n" }
-meridian-icons = { path = "../meridian/crates/meridian-icons" }
-meridian-loop = { path = "../meridian/crates/meridian-loop" }
-meridian-motion = { path = "../meridian/crates/meridian-motion" }
-meridian-style = { path = "../meridian/crates/meridian-style" }
-meridian-text = { path = "../meridian/crates/meridian-text" }
-meridian-time = { path = "../meridian/crates/meridian-time" }
-meridian-toolkit = { path = "../meridian/crates/meridian-toolkit" }
+meridian-desktop = "0.6.1"
+meridian-dirs = "0.6.1"
+meridian-i18n = "0.6.1"
+meridian-loop = "0.6.1"
+meridian-style = "0.6.1"
+meridian-time = "0.6.1"
+meridian-toolkit = "0.6.1"
 roxmltree = "0.21"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
@@ -52,9 +47,13 @@ ureq = { version = "3.5", default-features = false, features = ["gzip", "platfor
 url = "2.5"
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
+[features]
+demo = []
+
 [dev-dependencies]
+agora = { path = ".", features = ["demo"] }
 fluent-syntax = "0.12"
-meridian-toolkit = { path = "../meridian/crates/meridian-toolkit", features = ["testing"] }
+meridian-toolkit = { version = "0.6.1", features = ["testing"] }
 tempfile = "3"
 
 [lints.rust]

@@ -6,6 +6,7 @@ use crate::{
     format::format_bytes,
     model::{FlatpakScope, LocalFileKind, LocalPackageInfo},
     tr,
+    ui::widgets::inline_job_bar,
 };
 
 pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -> Page<Message> {
@@ -29,11 +30,7 @@ pub fn page(app: &Agora, info: &LocalPackageInfo, flatpak_scope: FlatpakScope) -
         ));
     }
     page_sections.push(details_section(info, is_flatpak, flatpak_scope));
-    page_sections.push(install_action_view(
-        info,
-        blocked_reason,
-        app.jobs.is_empty(),
-    ));
+    page_sections.push(install_action_view(app, info, blocked_reason));
 
     Page::scrolled(sections(page_sections).margin(Insets {
         top: 12.0,
@@ -124,10 +121,15 @@ fn details_section(
 }
 
 fn install_action_view(
+    app: &Agora,
     info: &LocalPackageInfo,
     blocked_reason: Option<String>,
-    idle: bool,
 ) -> View<Message> {
+    let target_key = format!("local:{}", info.path.display());
+    if let Some(job) = app.job_for_target(&target_key) {
+        return inline_job_bar(job);
+    }
+    let idle = app.jobs.is_empty();
     let primary_label = if info.kind == LocalFileKind::FlatpakRepo {
         tr!("action-add-source")
     } else {
@@ -139,11 +141,13 @@ fn install_action_view(
         .enabled(blocked_reason.is_none() && idle)
         .on_press(Message::InstallLocalFile)
         .align(Align::Start, Align::Center);
-    let reason = blocked_reason.map(|text| {
-        label(text)
-            .font(Font::SMALL)
-            .color(Paint::Foreground(DIM))
-            .align(Align::Start, Align::Start)
-    });
+    let reason = blocked_reason
+        .or_else(|| (!idle).then(|| tr!("local-busy-wait")))
+        .map(|text| {
+            label(text)
+                .font(Font::SMALL)
+                .color(Paint::Foreground(DIM))
+                .align(Align::Start, Align::Start)
+        });
     col![install_btn, ..reason].spacing(8.0).into()
 }
