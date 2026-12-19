@@ -1,27 +1,43 @@
 # Agora
 
-Software manager for the Meridian desktop. Browse, install, update, and remove applications and system packages from Flatpak remotes and native distribution repositories through PackageKit and AppStream.
+The software manager of the Meridian desktop, written in Rust on `meridian-toolkit`.
 
-## Features
+## What it does
 
-- AppStream catalog browsing across Explore, Categories, Search, Installed, and Updates
-- Unified app details merging Flatpak and native sources with a per-app source switcher
-- Sandboxed screenshot and icon loading through `meridian-picture-loader`
-- Flatpak sandbox permission summaries and verified publisher badges
-- Live Flatpak updates and PackageKit offline system updates with restart confirmation
-- Secondary System Packages search for non-AppStream command-line packages
-- Local `.flatpakref`, `.flatpakrepo`, `.flatpak`, `.rpm`, and `.deb` file handling plus `appstream://` URI support
-- Oneshot background update checks (`agora --check-updates`) driven by a systemd user timer
+- Unifies Flatpak applications and native distribution packages in one catalog powered by AppStream, PackageKit, and dynamically loaded `libflatpak.so.0`.
+- Browses featured picks, categories, installed apps, Flatpak runtimes, and pending updates, with instant catalog search and optional secondary search for command-line system packages.
+- Merges multiple sources for the same application under one details page with a per-app source switcher, sandboxed screenshots and icons via `meridian-picture-loader`, human-readable Flatpak permission summaries, verified publisher badges, and release notes.
+- Installs and removes apps with responsive cancellation, reverse-dependency simulation for native removals, and optional user data deletion for Flatpak removals.
+- Applies Flatpak updates live and stages native distribution updates offline for installation on restart (or live if preferred), alongside a systemd user timer (`agora --check-updates`) for background update notifications.
+- Opens `appstream://` URIs and local `.flatpakref`, `.flatpakrepo`, `.flatpak`, `.rpm`, and `.deb` files.
+
+> [!NOTE]
+> Agora runs natively on Wayland and requires a Vulkan loader and `meridian-picture-loader`. PackageKit and `libflatpak.so.0` are both optional at runtime: Agora runs with both backends, native packages only, or Flatpak only.
+
+## Packages
+
+On Fedora, from [Copr](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/):
+
+    sudo dnf copr enable sachesi/meridian
+    sudo dnf install agora
+
+Vendored source archives and checksums are attached to each [release](https://github.com/meridian-de/agora/releases).
 
 ## Building
 
-Requires Rust 1.92 or newer, `just`, `pkg-config`, `appstream-devel`, and `glib2-devel` (plus `desktop-file-utils` and `appstream` CLI for `just check`). PackageKit and `libflatpak.so.0` are both optional at runtime: Agora runs with both backends, native packages only, or Flatpak only.
+    just build
+    sudo just install                   # prefix /usr/local
+    just prefix=$HOME/.local build install
 
-```sh
-just build
-sudo just install
-```
+Building requires Rust 1.92 or newer, `just`, `gcc`, `pkg-config`, and development packages for AppStream, GLib/GIO, fontconfig, wayland-client, and xkbcommon. [docs/installing.md](docs/installing.md) covers dependencies, staging with `DESTDIR`, and removal.
 
-## License
+## Documentation
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+- [Installing](docs/installing.md)
+- [Using Agora](docs/usage.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security](SECURITY.md)
+
+The interface is available in English, Ukrainian, and Russian.
+
+Agora is free software under the GNU General Public License, version 3 or later; see [LICENSE](LICENSE).
