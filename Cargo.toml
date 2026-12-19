@@ -21,12 +21,10 @@ path = "src/main.rs"
 [dependencies]
 async-channel = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-gio = "0.21"
-glib = "0.21"
 hex = "0.4"
 jiff = "1"
 libappstream = "0.4"
-libloading = "0.8"
+libloading = "0.9"
 meridian-desktop = "0.6.1"
 meridian-dirs = "0.6.1"
 meridian-i18n = "0.6.1"

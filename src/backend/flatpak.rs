@@ -8,7 +8,10 @@ use std::{
     },
 };
 
-use gio::prelude::CancellableExt;
+use libappstream::{
+    gio::{self, prelude::CancellableExt},
+    glib,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

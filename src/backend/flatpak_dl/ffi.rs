@@ -10,11 +10,17 @@ use std::{
     sync::OnceLock,
 };
 
-use gio::ffi::{GCancellable, GFile};
-use glib::{
-    ffi::{GBytes, GError, GFALSE, GList, GPtrArray, GTRUE, gboolean, gpointer},
-    gobject_ffi::{GObject, g_object_unref},
-    translate::{FromGlib, FromGlibPtrFull, FromGlibPtrNone, ToGlibPtr},
+use libappstream::{
+    gio::{
+        self,
+        ffi::{GCancellable, GFile},
+    },
+    glib::{
+        self,
+        ffi::{GBytes, GError, GFALSE, GList, GPtrArray, GTRUE, gboolean, gpointer},
+        gobject_ffi::{GObject, g_object_unref},
+        translate::{FromGlib, FromGlibPtrFull, FromGlibPtrNone, ToGlibPtr},
+    },
 };
 use thiserror::Error;
 

@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use gio::prelude::CancellableExt;
+use libappstream::gio::{self, prelude::CancellableExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
