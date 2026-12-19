@@ -43,7 +43,7 @@ check:
 
 # Unit and integration tests.
 test:
-    cargo test --locked
+    LC_ALL=C.UTF-8 cargo test --locked
 
 # Advisories, licenses, and sources of dependencies.
 deny:
@@ -57,10 +57,8 @@ install:
     install -Dm644 data/{{app_id}}.metainfo.xml "{{datadir}}/metainfo/{{app_id}}.metainfo.xml"
     install -Dm644 data/icons/hicolor/scalable/apps/{{app_id}}.svg "{{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg"
     install -Dm644 data/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg "{{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg"
-    install -d "{{userunitdir}}"
-    sed "s|@bindir@|{{prefix}}/bin|g" data/systemd/agora-updates.service > "{{userunitdir}}/agora-updates.service.tmp"
-    install -Dm644 "{{userunitdir}}/agora-updates.service.tmp" "{{userunitdir}}/agora-updates.service"
-    rm -f "{{userunitdir}}/agora-updates.service.tmp"
+    sed "s|@bindir@|{{prefix}}/bin|g" data/{{app_id}}.service | install -Dm644 /dev/stdin "{{datadir}}/dbus-1/services/{{app_id}}.service"
+    sed "s|@bindir@|{{prefix}}/bin|g" data/systemd/agora-updates.service | install -Dm644 /dev/stdin "{{userunitdir}}/agora-updates.service"
     install -Dm644 data/systemd/agora-updates.timer "{{userunitdir}}/agora-updates.timer"
     for file in {{translations}}; do install -Dm644 "$file" "{{datadir}}/$file"; done
     [ -n "{{destdir}}" ] || update-desktop-database -q "{{datadir}}/applications" || true
@@ -72,6 +70,7 @@ uninstall:
     rm -f "{{bindir}}/{{crate}}"
     rm -f "{{datadir}}/applications/{{app_id}}.desktop" "{{datadir}}/metainfo/{{app_id}}.metainfo.xml"
     rm -f "{{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg" "{{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg"
+    rm -f "{{datadir}}/dbus-1/services/{{app_id}}.service"
     rm -f "{{userunitdir}}/agora-updates.service" "{{userunitdir}}/agora-updates.timer"
     for file in {{translations}}; do rm -f "{{datadir}}/$file"; done
     [ -n "{{destdir}}" ] || update-desktop-database -q "{{datadir}}/applications" || true
