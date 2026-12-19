@@ -11,10 +11,14 @@ use std::{
     sync::Arc,
 };
 
-use glib::{
-    ffi::{GError, GFALSE, GTRUE, gboolean, gpointer},
-    gobject_ffi::{GClosure, GObject, g_object_unref, g_signal_connect_data},
-    translate::ToGlibPtr,
+use libappstream::{
+    gio,
+    glib::{
+        self,
+        ffi::{GError, GFALSE, GTRUE, gboolean, gpointer},
+        gobject_ffi::{GClosure, GObject, g_object_unref, g_signal_connect_data},
+        translate::ToGlibPtr,
+    },
 };
 
 use super::{

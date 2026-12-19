@@ -12,9 +12,13 @@ use std::{
     sync::Arc,
 };
 
-use glib::{
-    ffi::{GFALSE, GTRUE},
-    translate::{FromGlibPtrFull, ToGlibPtr},
+use libappstream::{
+    gio,
+    glib::{
+        self,
+        ffi::{GFALSE, GTRUE},
+        translate::{FromGlibPtrFull, ToGlibPtr},
+    },
 };
 
 pub use ffi::{FlatpakApi, FlatpakLoadError, api};
