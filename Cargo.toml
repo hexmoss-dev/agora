@@ -21,7 +21,7 @@ path = "src/main.rs"
 [dependencies]
 async-channel = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-gio = "0.21"
+gio = "0.22"
 glib = "0.21"
 hex = "0.4"
 jiff = "1"
