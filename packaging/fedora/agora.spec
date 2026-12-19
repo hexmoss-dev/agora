@@ -1,0 +1,141 @@
+%global app_id io.github.meridian_de.agora
+# Line-table debuginfo preserves -debuginfo/-debugsource packages with half the link memory.
+%global rustflags_debuginfo 1
+
+Name:           agora
+# The release workflow and Copr set Version to the tag they build.
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Browse, install, and update software
+
+# Own crate: GPL-3.0-or-later.
+# Statically linked dependency breakdown is installed in LICENSE.dependencies.
+License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND Unicode-3.0 AND Zlib
+URL:            https://github.com/meridian-de/agora
+Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+# Offline vendored crate sources produced for each tagged release.
+Source1:        %{url}/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
+
+# Matches the architectures supported by the meridian runtime packages.
+ExclusiveArch:  x86_64 aarch64 riscv64
+
+BuildRequires:  appstream
+BuildRequires:  cargo-rpm-macros >= 24
+BuildRequires:  desktop-file-utils
+BuildRequires:  gcc
+BuildRequires:  rust >= 1.92
+BuildRequires:  systemd-rpm-macros
+BuildRequires:  pkgconfig(appstream)
+BuildRequires:  pkgconfig(fontconfig)
+BuildRequires:  pkgconfig(gio-2.0)
+BuildRequires:  pkgconfig(glib-2.0)
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(xkbcommon)
+
+%{?systemd_ordering}
+
+# Agora runs in a meridian session and spawns meridian-picture-loader for
+# sandboxed image decoding; ash loads libvulkan.so.1 dynamically at run time.
+Requires:       meridian
+Requires:       meridian-picture-loader%{?_isa}
+Requires:       vulkan-loader%{?_isa}
+Requires:       dbus-common
+Requires:       hicolor-icon-theme
+
+# Both software backends are optional at runtime: Agora runs with both,
+# native packages only, or Flatpak only.
+Recommends:     PackageKit
+Recommends:     flatpak-libs%{?_isa}
+
+%description
+Agora is the software manager for the Meridian desktop, written in Rust. It
+unifies Flatpak applications and native distribution packages in a single
+catalog powered by AppStream, PackageKit, and dynamically loaded libflatpak.
+
+Browse featured software, categories, installed apps, runtimes, and pending
+updates; switch sources per application; inspect sandbox permissions,
+screenshots, and release notes; apply Flatpak updates live and native system
+updates offline on restart; open local package descriptors and bundles; and
+check for updates in the background via a systemd user timer.
+
+%prep
+%autosetup -n %{name}-%{version} -b 1
+%cargo_prep -v vendor
+# Upstream crates occasionally ship executable source files whose #![...]
+# attributes trip brp-mangle-shebangs when copied into debugsource.
+find vendor -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -perm /111 -exec chmod -x {} +
+
+%build
+%{cargo_build}
+
+%cargo_license_summary
+%{cargo_license} > LICENSE.dependencies
+%cargo_vendor_manifest
+chmod 0644 LICENSE.dependencies cargo-vendor.txt
+
+%install
+render_template() {
+  sed -e 's|@bindir@|%{_bindir}|g' "$1" | install -Dpm 0644 /dev/stdin "$2"
+}
+
+install -Dpm 0755 target/rpm/agora %{buildroot}%{_bindir}/agora
+
+install -Dpm 0644 data/%{app_id}.desktop \
+  %{buildroot}%{_datadir}/applications/%{app_id}.desktop
+install -Dpm 0644 data/%{app_id}.metainfo.xml \
+  %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+install -Dpm 0644 data/icons/hicolor/scalable/apps/%{app_id}.svg \
+  %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
+install -Dpm 0644 data/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg \
+  %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
+
+render_template data/%{app_id}.service \
+  %{buildroot}%{_datadir}/dbus-1/services/%{app_id}.service
+render_template data/systemd/agora-updates.service \
+  %{buildroot}%{_userunitdir}/agora-updates.service
+install -Dpm 0644 data/systemd/agora-updates.timer \
+  %{buildroot}%{_userunitdir}/agora-updates.timer
+
+# English strings are compiled in; tag runtime Fluent catalogs with %%lang.
+: > %{name}.lang
+for catalog in locale/*/agora.ftl; do
+  lang=$(basename "$(dirname "$catalog")")
+  [ "$lang" = "en-US" ] && continue
+  install -Dpm 0644 "$catalog" "%{buildroot}%{_datadir}/locale/${lang}/agora.ftl"
+  echo "%%lang(${lang}) %{_datadir}/locale/${lang}/agora.ftl" >> %{name}.lang
+done
+sort -u -o %{name}.lang %{name}.lang
+# Clear inherited setgid or default ACL bits on staged directories.
+find %{buildroot} -type d -exec chmod 00755 {} +
+
+%post
+%systemd_user_post agora-updates.timer
+
+%preun
+%systemd_user_preun agora-updates.timer
+
+%postun
+%systemd_user_postun agora-updates.timer
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
+appstreamcli validate --no-net --pedantic %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+test -x %{buildroot}%{_bindir}/agora
+
+%files -f %{name}.lang
+%license LICENSE
+%license LICENSE.dependencies
+%license cargo-vendor.txt
+%doc README.md docs
+%{_bindir}/agora
+%{_datadir}/applications/%{app_id}.desktop
+%{_metainfodir}/%{app_id}.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
+%{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
+%{_datadir}/dbus-1/services/%{app_id}.service
+%{_userunitdir}/agora-updates.service
+%{_userunitdir}/agora-updates.timer
+
+%changelog
+* Sat Dec 19 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
+- Initial standalone Fedora package for Agora under io.github.meridian_de.agora

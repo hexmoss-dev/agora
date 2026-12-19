@@ -1,0 +1,116 @@
+name: Release
+
+# Builds a deterministic vendored crate archive for a v* tag once CI passes
+# (ci.yml calls this), or manually via workflow_dispatch, and publishes it as a
+# GitHub release with SHA256SUMS. Copr builds the Fedora packages from the tag.
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  source:
+    name: Check the version and vendor the crates
+    runs-on: ubuntu-latest
+    env:
+      NAME: agora
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Check the version and write the notes
+        run: |
+          mkdir -p notes
+          python3 - <<'EOF'
+          import os, re, sys, tomllib
+          import xml.etree.ElementTree as ET
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v[0-9]+(\.[0-9]+)*", tag):
+              sys.exit(f"not a release tag: {tag}")
+          version = tag.removeprefix("v")
+          with open("Cargo.toml", "rb") as f:
+              cargo = tomllib.load(f)["package"]["version"]
+          with open("Cargo.lock", "rb") as f:
+              lock = next(p["version"] for p in tomllib.load(f)["package"] if p["name"] == "agora")
+          release = ET.parse("data/io.github.meridian_de.agora.metainfo.xml").find("releases/release")
+          found = {"Cargo.toml": cargo, "Cargo.lock": lock, "the metainfo": release.get("version")}
+          wrong = [f"{where} says {v}" for where, v in found.items() if v != version]
+          if wrong:
+              sys.exit(f"The tag is {version}, but " + ", ".join(wrong))
+
+          def text(e):
+              return re.sub(r"\s+", " ", "".join(e.itertext())).strip()
+
+          XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+          notes = []
+          for e in release.find("description"):
+              if XML_LANG in e.attrib:
+                  continue
+              if e.tag == "p":
+                  notes.append(text(e))
+              elif e.tag in ("ul", "ol"):
+                  items = [f"- {text(li)}" for li in e if XML_LANG not in li.attrib]
+                  if items:
+                      notes.append("\n".join(items))
+          with open("notes/notes.md", "w", encoding="utf-8") as f:
+              f.write("\n\n".join(notes) + "\n")
+          EOF
+      - name: Vendor the crates
+        run: |
+          dir="$NAME-${TAG#v}"
+          mkdir -p "$dir/.cargo" dist
+          cargo vendor --locked --versioned-dirs "$dir/vendor" > "$dir/.cargo/config.toml"
+          # Paths relative to the source tree, so the tarball unpacks over it.
+          sed -i 's|^directory = .*|directory = "vendor"|' "$dir/.cargo/config.toml"
+          tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
+            -cJf "dist/$dir-vendor.tar.xz" "$dir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vendor
+          path: dist/agora-*-vendor.tar.xz
+
+  publish:
+    name: Publish the release
+    needs: source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: notes
+          name: notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          name: vendor
+      - name: Publish
+        run: |
+          printf '%s\n' "$TAG" | grep -qxE 'v[0-9]+(\.[0-9]+)*' || { echo "not a release tag: $TAG" >&2; exit 1; }
+          cd dist
+          sha256sum * > SHA256SUMS
+          # A release that already exists keeps its notes, which may have been edited by hand.
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber *
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Agora ${TAG#v}" \
+              --notes-file ../notes/notes.md *
+          fi
