@@ -39,7 +39,7 @@ enum WorkerEvent {
 pub struct FlatpakWorkerHandle {
     cancel_stream: Mutex<Option<UnixStream>>,
     child: Arc<Mutex<Option<Child>>>,
-    cancellable: Option<gio::Cancellable>,
+    cancellable: Mutex<Option<gio::Cancellable>>,
     applying: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
@@ -48,7 +48,9 @@ pub struct FlatpakWorkerHandle {
 impl FlatpakWorkerHandle {
     pub fn cancel(&self) {
         self.canceled.store(true, Ordering::SeqCst);
-        if let Some(cancellable) = &self.cancellable {
+        if let Ok(guard) = self.cancellable.lock()
+            && let Some(cancellable) = guard.as_ref()
+        {
             cancellable.cancel();
         }
         if let Ok(mut guard) = self.cancel_stream.lock()
@@ -80,6 +82,29 @@ impl FlatpakWorkerHandle {
     pub fn is_canceled(&self) -> bool {
         self.canceled.load(Ordering::Acquire)
     }
+
+    fn attach_child(&self, child: Child, cancel_stream: UnixStream) -> bool {
+        if let Ok(mut guard) = self.child.lock() {
+            *guard = Some(child);
+        }
+        if let Ok(mut guard) = self.cancel_stream.lock() {
+            *guard = Some(cancel_stream);
+        }
+        if self.is_canceled() {
+            self.cancel();
+            return false;
+        }
+        true
+    }
+
+    fn attach_cancellable(&self, cancellable: &gio::Cancellable) {
+        if let Ok(mut guard) = self.cancellable.lock() {
+            *guard = Some(cancellable.clone());
+        }
+        if self.is_canceled() {
+            cancellable.cancel();
+        }
+    }
 }
 
 pub type WorkerRunner =
@@ -89,94 +114,88 @@ pub fn spawn_transaction_worker(
     spec: &TransactionSpec,
 ) -> (Arc<FlatpakWorkerHandle>, WorkerRunner) {
     let initially_applying = matches!(spec.kind, JobKind::Remove | JobKind::RemoveUnused);
-    let flags = WorkerFlags {
-        initially_applying,
-        applying: Arc::new(AtomicBool::new(initially_applying)),
-        canceled: Arc::new(AtomicBool::new(false)),
-        finished: Arc::new(AtomicBool::new(false)),
-    };
-
-    if let Ok((child, stream)) = spawn_child_worker(spec)
-        && let Ok(cancel_stream) = stream.try_clone()
-    {
-        return build_child_worker_runner(child, stream, cancel_stream, flags);
-    }
-
-    build_in_process_runner(spec, flags)
-}
-
-struct WorkerFlags {
-    initially_applying: bool,
-    applying: Arc<AtomicBool>,
-    canceled: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
-}
-
-fn build_child_worker_runner(
-    child: Child,
-    stream: UnixStream,
-    cancel_stream: UnixStream,
-    flags: WorkerFlags,
-) -> (Arc<FlatpakWorkerHandle>, WorkerRunner) {
-    let child_arc = Arc::new(Mutex::new(Some(child)));
-    let handle = Arc::new(FlatpakWorkerHandle {
-        cancel_stream: Mutex::new(Some(cancel_stream)),
-        child: Arc::clone(&child_arc),
-        cancellable: None,
-        applying: Arc::clone(&flags.applying),
-        canceled: Arc::clone(&flags.canceled),
-        finished: Arc::clone(&flags.finished),
-    });
-    let runner: WorkerRunner =
-        Box::new(move |on_progress: Box<dyn Fn(ActiveJob) + Send + Sync>| {
-            let outcome = read_worker_stream(
-                stream,
-                &flags.applying,
-                &flags.canceled,
-                flags.initially_applying,
-                &*on_progress,
-            );
-            flags.finished.store(true, Ordering::Release);
-            if let Ok(mut guard) = child_arc.lock()
-                && let Some(mut proc) = guard.take()
-            {
-                let _ = proc.wait();
-            }
-            if flags.canceled.load(Ordering::Acquire) {
-                Err(BackendError::Canceled)
-            } else {
-                outcome
-            }
-        });
-    (handle, runner)
-}
-
-fn build_in_process_runner(
-    spec: &TransactionSpec,
-    flags: WorkerFlags,
-) -> (Arc<FlatpakWorkerHandle>, WorkerRunner) {
-    let cancellable = gio::Cancellable::new();
     let handle = Arc::new(FlatpakWorkerHandle {
         cancel_stream: Mutex::new(None),
         child: Arc::new(Mutex::new(None)),
-        cancellable: Some(cancellable.clone()),
-        applying: flags.applying,
-        canceled: Arc::clone(&flags.canceled),
-        finished: Arc::clone(&flags.finished),
+        cancellable: Mutex::new(None),
+        applying: Arc::new(AtomicBool::new(initially_applying)),
+        canceled: Arc::new(AtomicBool::new(false)),
+        finished: Arc::new(AtomicBool::new(false)),
     });
     let spec_owned = spec.clone();
+    let runner_handle = Arc::clone(&handle);
     let runner: WorkerRunner =
         Box::new(move |on_progress: Box<dyn Fn(ActiveJob) + Send + Sync>| {
-            let cancel_flag = Arc::clone(&flags.canceled);
-            let outcome = flatpak::run_transaction(&spec_owned, &cancellable, move |job| {
-                if !cancel_flag.load(Ordering::Acquire) {
-                    on_progress(job);
-                }
-            });
-            flags.finished.store(true, Ordering::Release);
+            let outcome = if runner_handle.is_canceled() {
+                Err(BackendError::Canceled)
+            } else if let Ok((child, stream)) = spawn_child_worker(&spec_owned)
+                && let Ok(cancel_stream) = stream.try_clone()
+            {
+                run_child_worker(
+                    &runner_handle,
+                    child,
+                    stream,
+                    cancel_stream,
+                    initially_applying,
+                    &*on_progress,
+                )
+            } else {
+                run_in_process_worker(&runner_handle, &spec_owned, on_progress)
+            };
+            runner_handle.finished.store(true, Ordering::Release);
             outcome
         });
     (handle, runner)
+}
+
+fn run_child_worker(
+    handle: &FlatpakWorkerHandle,
+    child: Child,
+    stream: UnixStream,
+    cancel_stream: UnixStream,
+    initially_applying: bool,
+    on_progress: &(dyn Fn(ActiveJob) + Send + Sync),
+) -> Result<String, BackendError> {
+    let outcome = if handle.attach_child(child, cancel_stream) {
+        read_worker_stream(
+            stream,
+            &handle.applying,
+            &handle.canceled,
+            initially_applying,
+            on_progress,
+        )
+    } else {
+        drop(stream);
+        Err(BackendError::Canceled)
+    };
+    if let Ok(mut guard) = handle.child.lock()
+        && let Some(mut proc) = guard.take()
+    {
+        let _ = proc.wait();
+    }
+    if handle.is_canceled() {
+        Err(BackendError::Canceled)
+    } else {
+        outcome
+    }
+}
+
+fn run_in_process_worker(
+    handle: &FlatpakWorkerHandle,
+    spec: &TransactionSpec,
+    on_progress: Box<dyn Fn(ActiveJob) + Send + Sync>,
+) -> Result<String, BackendError> {
+    let cancellable = gio::Cancellable::new();
+    handle.attach_cancellable(&cancellable);
+    if handle.is_canceled() {
+        return Err(BackendError::Canceled);
+    }
+    let cancel_flag = Arc::clone(&handle.canceled);
+    flatpak::run_transaction(spec, &cancellable, move |job| {
+        if !cancel_flag.load(Ordering::Acquire) {
+            on_progress(job);
+        }
+    })
 }
 
 fn spawn_child_worker(spec: &TransactionSpec) -> io::Result<(Child, UnixStream)> {

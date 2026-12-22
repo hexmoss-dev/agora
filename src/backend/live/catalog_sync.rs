@@ -70,9 +70,9 @@ pub(super) fn start_network_watcher(coordinator: &Rc<RefCell<LiveCoordinator>>) 
     meridian_loop::spawn(async move {
         power::watch_network_online(move |online| {
             if let Some(coord) = weak.upgrade() {
-                coord
-                    .borrow()
-                    .emit(BackendEvent::NetworkOnlineChanged(online));
+                let mut state = coord.borrow_mut();
+                state.network_online = online;
+                state.emit(BackendEvent::NetworkOnlineChanged(online));
             }
         })
         .await;
@@ -85,7 +85,10 @@ struct NativeLocalState {
     offline_state: OfflineUpdateState,
 }
 
-async fn query_native_local_state(pk: Option<&PackageKitClient>) -> NativeLocalState {
+async fn query_native_local_state(
+    pk: Option<&PackageKitClient>,
+    fallback_installed: &HashMap<String, catalog::NativePackageState>,
+) -> NativeLocalState {
     let Some(client) = pk else {
         return NativeLocalState {
             installed: HashMap::new(),
@@ -93,8 +96,20 @@ async fn query_native_local_state(pk: Option<&PackageKitClient>) -> NativeLocalS
             offline_state: OfflineUpdateState::None,
         };
     };
-    let installed = client.installed_packages().await.unwrap_or_default();
-    let repos = client.list_repos().await.unwrap_or_default();
+    let installed = match client.installed_packages().await {
+        Ok(installed) => installed,
+        Err(error) => {
+            tracing::warn!("PackageKit installed package query failed: {error}");
+            fallback_installed.clone()
+        }
+    };
+    let repos = match client.list_repos().await {
+        Ok(repos) => repos,
+        Err(error) => {
+            tracing::warn!("PackageKit repository list query failed: {error}");
+            Vec::new()
+        }
+    };
     let offline_state = client.offline_state().await;
     NativeLocalState {
         installed,
@@ -193,7 +208,7 @@ pub(super) async fn sync_catalog(this: Rc<RefCell<LiveCoordinator>>, force_reloa
 
     let native_ok = native_availability.is_available();
     let flatpak_ok = fp.availability.is_available();
-    let (can_reuse, base_apps, media) = {
+    let (can_reuse, base_apps, media, prev_native_installed) = {
         let state = this.borrow();
         let matches_cache = !force_reload
             && !state.apps.is_empty()
@@ -204,18 +219,22 @@ pub(super) async fn sync_catalog(this: Rc<RefCell<LiveCoordinator>>, force_reloa
             matches_cache,
             matches_cache.then(|| state.apps.clone()),
             state.media.clone(),
+            state.native_installed.clone(),
         )
     };
 
     let fp_remotes = configured_flatpak_remotes(&fp.repos);
     let (apps, native) = match resolve_apps_and_native(
-        base_apps,
+        ResolveAppsInput {
+            base_apps,
+            fp_installed: fp.installed,
+            fp_remotes,
+            media,
+            native_ok,
+            flatpak_ok,
+        },
         pk.as_ref(),
-        fp.installed,
-        fp_remotes,
-        media,
-        native_ok,
-        flatpak_ok,
+        &prev_native_installed,
     )
     .await
     {
@@ -300,7 +319,8 @@ async fn sync_cold_catalog(
 
     let (pk, native_availability) = unpack_pk_probe(pk_probe);
     let native_ok = native_availability.is_available();
-    let native = query_native_local_state(pk.as_ref()).await;
+    let prev_native_installed = this.borrow().native_installed.clone();
+    let native = query_native_local_state(pk.as_ref(), &prev_native_installed).await;
     let installed_native = native.installed.clone();
     let Ok(apps) = meridian_loop::off_thread(move || {
         let mut apps = catalog::merge_catalog(
@@ -471,6 +491,7 @@ fn commit_catalog_snapshot(
     state.apps.clone_from(&commit.apps);
     state.runtimes.clone_from(&commit.runtimes);
     state.native_installed = commit.native_installed;
+    state.network_online = commit.network_online;
     state.emit(BackendEvent::CatalogLoaded(Box::new(CatalogSnapshot {
         apps: commit.apps.clone(),
         runtimes: commit.runtimes.clone(),
@@ -499,17 +520,30 @@ fn commit_catalog_snapshot(
     }
 }
 
-async fn resolve_apps_and_native(
+struct ResolveAppsInput {
     base_apps: Option<Vec<Arc<AppEntry>>>,
-    pk: Option<&PackageKitClient>,
     fp_installed: Vec<catalog::FlatpakInstalledState>,
     fp_remotes: Vec<(FlatpakScope, String)>,
     media: MediaCache,
     native_ok: bool,
     flatpak_ok: bool,
+}
+
+async fn resolve_apps_and_native(
+    input: ResolveAppsInput,
+    pk: Option<&PackageKitClient>,
+    prev_native_installed: &HashMap<String, catalog::NativePackageState>,
 ) -> Result<(Vec<Arc<AppEntry>>, NativeLocalState), BackendError> {
+    let ResolveAppsInput {
+        base_apps,
+        fp_installed,
+        fp_remotes,
+        media,
+        native_ok,
+        flatpak_ok,
+    } = input;
     if let Some(mut cached_apps) = base_apps {
-        let native = query_native_local_state(pk).await;
+        let native = query_native_local_state(pk, prev_native_installed).await;
         let installed_native = native.installed.clone();
         let reconciled = meridian_loop::off_thread(move || {
             catalog::reconcile_installed_state(
@@ -528,7 +562,7 @@ async fn resolve_apps_and_native(
 
     let records_future =
         meridian_loop::off_thread(move || appstream::load_pool_records(native_ok, flatpak_ok));
-    let native = query_native_local_state(pk).await;
+    let native = query_native_local_state(pk, prev_native_installed).await;
     let records = records_future
         .await
         .map_err(|_| BackendError::Failed("AppStream worker failed".to_owned()))?;
@@ -576,24 +610,41 @@ async fn load_updates_background(
 
     let fp_future = meridian_loop::off_thread(move || {
         if flatpak_ok {
-            let updates = flatpak::list_updates(refresh_remote);
+            let (updates, error) = flatpak::list_updates(refresh_remote);
             let unused = flatpak::list_unused_ref_keys();
-            (updates, unused)
+            (updates, error, unused)
         } else {
-            (Vec::new(), HashSet::new())
+            (Vec::new(), None, HashSet::new())
         }
     });
     let native_future = async {
         let Some(client) = pk.as_ref() else {
-            return (Vec::new(), OfflineUpdateState::None);
+            return (Vec::new(), None, OfflineUpdateState::None);
         };
-        let updates = client.list_updates(true).await.unwrap_or_default();
+        let (updates, error) = match client.list_updates(true).await {
+            Ok(updates) => (updates, None),
+            Err(error) => {
+                tracing::warn!("PackageKit update check failed: {error}");
+                (Vec::new(), Some(error))
+            }
+        };
         let offline = client.offline_state().await;
-        (updates, offline)
+        (updates, error, offline)
     };
 
-    let (fp_res, (native_updates, offline_state)) = join(fp_future, native_future).await;
-    let (fp_updates, unused_keys) = fp_res.unwrap_or_default();
+    let (fp_res, (native_updates, native_error, offline_state)) =
+        join(fp_future, native_future).await;
+    let (fp_updates, fp_error, unused_keys) = match fp_res {
+        Ok(res) => res,
+        Err(_) => (
+            Vec::new(),
+            Some(BackendError::Failed(
+                "Flatpak update worker panicked".to_owned(),
+            )),
+            HashSet::new(),
+        ),
+    };
+    let update_error = native_error.or(fp_error);
 
     let (apps, native_installed) = {
         let state = this.borrow();
@@ -631,6 +682,13 @@ async fn load_updates_background(
     }
     if runtimes_changed {
         state.emit(BackendEvent::RuntimesUpdated(state.runtimes.clone()));
+    }
+    if let Some(error) = update_error {
+        if enriched.is_empty() {
+            state.emit(BackendEvent::UpdatesCheckFailed(error));
+            return;
+        }
+        state.emit(BackendEvent::NoticeError(error));
     }
     state.updates.clone_from(&enriched);
     state.last_checked_epoch = Some(now_epoch);

@@ -662,11 +662,11 @@ impl PackageKitClient {
             return OfflineUpdateState::None;
         }
         let fingerprint = offline_result_fingerprint(&results);
-        if read_offline_ack(&offline_ack_path())
-            .acknowledged
-            .as_deref()
-            == Some(fingerprint.as_str())
-        {
+        let ack_path = offline_ack_path();
+        let ack = meridian_loop::off_thread(move || read_offline_ack(&ack_path))
+            .await
+            .unwrap_or_default();
+        if ack.acknowledged.as_deref() == Some(fingerprint.as_str()) {
             return OfflineUpdateState::None;
         }
         let succeeded = results
@@ -714,8 +714,14 @@ impl PackageKitClient {
                 acknowledged: Some(offline_result_fingerprint(&results)),
             };
             let path = offline_ack_path();
-            if let Err(error) = write_offline_ack(&path, &ack) {
-                tracing::warn!("could not save offline update acknowledgment: {error}");
+            match meridian_loop::off_thread(move || write_offline_ack(&path, &ack)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!("could not save offline update acknowledgment: {error}");
+                }
+                Err(_) => {
+                    tracing::warn!("offline update acknowledgment worker panicked");
+                }
             }
         }
         if let Err(error) = self

@@ -116,6 +116,7 @@ pub enum BackendEvent {
     CatalogLoaded(Box<CatalogSnapshot>),
     CatalogLoadFailed(BackendError),
     UpdatesCheckStarted,
+    UpdatesCheckFailed(BackendError),
     UpdatesRefreshed {
         updates: Vec<PendingUpdate>,
         offline_state: OfflineUpdateState,

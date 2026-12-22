@@ -15,6 +15,7 @@ struct UpdatesMemoKey {
     updates_rev: u64,
     jobs_rev: u64,
     checking_updates: bool,
+    updates_check_failed: bool,
     network_online: bool,
     native_offline_updates: bool,
     clock_24h: bool,
@@ -29,6 +30,7 @@ impl PartialEq for UpdatesMemoKey {
         self.updates_rev == other.updates_rev
             && self.jobs_rev == other.jobs_rev
             && self.checking_updates == other.checking_updates
+            && self.updates_check_failed == other.updates_check_failed
             && self.network_online == other.network_online
             && self.native_offline_updates == other.native_offline_updates
             && self.clock_24h == other.clock_24h
@@ -43,6 +45,7 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         updates_rev: app.updates_rev(),
         jobs_rev: app.jobs_rev(),
         checking_updates: app.checking_updates,
+        updates_check_failed: app.updates_check_failed,
         network_online: app.network_online,
         native_offline_updates: app.prefs.native_offline_updates,
         clock_24h: cx.clock_24h(),
@@ -56,6 +59,9 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
 
 fn build_updates_view(data: &UpdatesMemoKey) -> View<Message> {
     if data.updates.is_empty() && !data.checking_updates && data.active_jobs.is_empty() {
+        if data.updates_check_failed {
+            return check_failed_view(data);
+        }
         return up_to_date_view(data);
     }
 
@@ -102,6 +108,15 @@ fn build_updates_view(data: &UpdatesMemoKey) -> View<Message> {
             ..Insets::default()
         })
         .into()
+}
+
+fn check_failed_view(data: &UpdatesMemoKey) -> View<Message> {
+    let mut state = empty_state("dialog-error-symbolic", tr!("updates-check-failed-title"))
+        .description(tr!("updates-check-failed-body"));
+    if data.network_online {
+        state = state.action(tr!("action-check-updates"), Message::RefreshUpdates);
+    }
+    state.into()
 }
 
 fn up_to_date_view(data: &UpdatesMemoKey) -> View<Message> {

@@ -10,6 +10,8 @@ use super::LiveCoordinator;
 
 const MAX_CONCURRENT_MEDIA_DOWNLOADS: usize = 4;
 const MAX_QUEUED_MEDIA_DOWNLOADS: usize = 64;
+const MAX_CONCURRENT_PERMISSION_FETCHES: usize = 4;
+const MAX_QUEUED_PERMISSION_FETCHES: usize = 32;
 
 pub(super) fn start_fetch_media(
     this: &Rc<RefCell<LiveCoordinator>>,
@@ -113,47 +115,104 @@ pub(super) fn start_fetch_permissions(
     origin: OriginKey,
     installed: bool,
 ) {
-    let OriginKey::Flatpak {
-        scope,
-        ref remote,
-        ref ref_name,
-    } = origin
-    else {
+    if !matches!(origin, OriginKey::Flatpak { .. }) {
         return;
-    };
+    }
     {
         let mut state = this.borrow_mut();
+        if !installed && !state.network_online {
+            state.emit(BackendEvent::PermissionsLoaded {
+                app_id,
+                origin,
+                permissions: None,
+            });
+            return;
+        }
         if !state.permissions_in_flight.insert(origin.clone()) {
             return;
         }
-    }
-    let remote = remote.clone();
-    let ref_name = ref_name.clone();
-    let this_done = Rc::clone(this);
-    meridian_loop::spawn(async move {
-        let fetched = meridian_loop::off_thread(move || {
-            flatpak::fetch_permissions(scope, &remote, &ref_name, installed)
-        })
-        .await
-        .ok()
-        .flatten();
-        let mut state = this_done.borrow_mut();
-        state.permissions_in_flight.remove(&origin);
-        if let Some(perms) = &fetched
-            && let Some(app_arc) = state.apps.iter_mut().find(|entry| entry.id == app_id)
-            && let Some(item) = Arc::make_mut(app_arc)
-                .origins
-                .iter_mut()
-                .find(|item| item.key == origin)
+        if state.permissions_queue.len() >= MAX_QUEUED_PERMISSION_FETCHES
+            && let Some((_, evicted_origin, _)) = state.permissions_queue.pop_front()
         {
-            item.permissions = Some(perms.clone());
+            state.permissions_in_flight.remove(&evicted_origin);
         }
-        state.emit(BackendEvent::PermissionsLoaded {
-            app_id,
-            origin,
-            permissions: fetched,
+        state
+            .permissions_queue
+            .push_back((app_id, origin, installed));
+    }
+    pump_permissions_queue(this);
+}
+
+fn pump_permissions_queue(this: &Rc<RefCell<LiveCoordinator>>) {
+    loop {
+        let next = {
+            let mut state = this.borrow_mut();
+            if state.permissions_active_count >= MAX_CONCURRENT_PERMISSION_FETCHES {
+                return;
+            }
+            let Some((app_id, origin, installed)) = state.permissions_queue.pop_front() else {
+                return;
+            };
+            if !installed && !state.network_online {
+                state.permissions_in_flight.remove(&origin);
+                state.emit(BackendEvent::PermissionsLoaded {
+                    app_id,
+                    origin,
+                    permissions: None,
+                });
+                continue;
+            }
+            let OriginKey::Flatpak {
+                scope,
+                ref remote,
+                ref ref_name,
+            } = origin
+            else {
+                state.permissions_in_flight.remove(&origin);
+                continue;
+            };
+            state.permissions_active_count += 1;
+            (
+                app_id,
+                origin.clone(),
+                scope,
+                remote.clone(),
+                ref_name.clone(),
+                installed,
+            )
+        };
+
+        let (app_id, origin, scope, remote, ref_name, installed) = next;
+        let this_done = Rc::clone(this);
+        meridian_loop::spawn(async move {
+            let fetched = meridian_loop::off_thread(move || {
+                flatpak::fetch_permissions(scope, &remote, &ref_name, installed)
+            })
+            .await
+            .ok()
+            .flatten();
+            {
+                let mut state = this_done.borrow_mut();
+                state.permissions_active_count = state.permissions_active_count.saturating_sub(1);
+                state.permissions_in_flight.remove(&origin);
+                if let Some(perms) = &fetched
+                    && let Some(app_arc) = state.apps.iter_mut().find(|entry| entry.id == app_id)
+                    && let Some(item) = Arc::make_mut(app_arc)
+                        .origins
+                        .iter_mut()
+                        .find(|item| item.key == origin)
+                {
+                    item.permissions = Some(perms.clone());
+                }
+                state.emit(BackendEvent::PermissionsLoaded {
+                    app_id,
+                    origin,
+                    permissions: fetched,
+                });
+            }
+            pump_permissions_queue(&this_done);
         });
-    });
+    }
 }
 
 fn resolve_media_candidates(

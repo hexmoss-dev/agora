@@ -97,7 +97,14 @@ impl Agora {
             }
             BackendEvent::UpdatesCheckStarted => {
                 self.checking_updates = true;
+                self.updates_check_failed = false;
                 self.updates_rev = self.updates_rev.wrapping_add(1);
+            }
+            BackendEvent::UpdatesCheckFailed(error) => {
+                self.checking_updates = false;
+                self.updates_check_failed = true;
+                self.updates_rev = self.updates_rev.wrapping_add(1);
+                self.report_error(&error);
             }
             BackendEvent::UpdatesRefreshed {
                 updates,
@@ -105,6 +112,7 @@ impl Agora {
                 last_checked_epoch,
             } => {
                 self.checking_updates = false;
+                self.updates_check_failed = false;
                 self.updates = updates;
                 self.offline_state = offline_state;
                 self.last_checked_epoch = Some(last_checked_epoch);

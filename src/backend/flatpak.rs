@@ -220,11 +220,12 @@ pub fn list_remotes() -> Vec<RepoSource> {
     repos
 }
 
-pub fn list_updates(refresh_remote: bool) -> Vec<PendingUpdate> {
+pub fn list_updates(refresh_remote: bool) -> (Vec<PendingUpdate>, Option<BackendError>) {
     if !is_available() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let mut updates = Vec::new();
+    let mut first_error = None;
     for scope in [FlatpakScope::User, FlatpakScope::System] {
         let Ok(inst) = open_installation(scope) else {
             continue;
@@ -232,8 +233,15 @@ pub fn list_updates(refresh_remote: bool) -> Vec<PendingUpdate> {
         if refresh_remote {
             refresh_installation_appstream(&inst);
         }
-        let Ok(refs) = inst.list_refs_for_update() else {
-            continue;
+        let refs = match inst.list_refs_for_update() {
+            Ok(refs) => refs,
+            Err(error) => {
+                tracing::warn!("Flatpak update check failed ({scope:?}): {error}");
+                if first_error.is_none() {
+                    first_error = Some(BackendError::Failed(error.to_string()));
+                }
+                continue;
+            }
         };
         for item in refs {
             let download_size = (refresh_remote && !item.origin.is_empty())
@@ -279,7 +287,7 @@ pub fn list_updates(refresh_remote: bool) -> Vec<PendingUpdate> {
             });
         }
     }
-    updates
+    (updates, first_error)
 }
 
 pub fn fetch_permissions(
