@@ -68,7 +68,7 @@ banner-offline-ready = { $count ->
     [one] 1 system update is ready to install on restart
    *[other] { $count } system updates are ready to install on restart
 }
-banner-offline-completed = System updates installed successfully
+banner-offline-completed = System updates installed
 banner-offline-failed = System updates failed: { $detail }
 offline-update-failed-fallback = Offline update did not complete
 banner-native-unavailable = System package management is unavailable on this system; showing Flatpak software only
@@ -141,7 +141,11 @@ updates-disabled-offline = Connect to the internet to download updates
 updates-checking = Checking for updates…
 updates-in-progress = Updating software…
 updates-offline-explain = Downloads packages and installs them cleanly on restart
+updates-prepared-explain = Downloaded and ready to install on restart
 updates-live-explain = Installs system packages immediately without restarting
+updates-system-prepared-title = Ready to Restart
+updates-system-prepare-title = Offline System Update
+updates-system-live-title = System Package Update
 updates-up-to-date-title = Software Is Up to Date
 updates-up-to-date-checked = Last checked { $when }. All applications and system packages are current.
 updates-never-checked = Check for updates to see what is new.
@@ -335,6 +339,9 @@ notification-updates-body = { $count ->
    *[other] { $count } software updates are ready to install.
 }
 notification-updates-security-body = { $count ->
-    [one] 1 update ready, including { $security } security update.
-   *[other] { $count } updates ready, including { $security } security updates.
+    [one] 1 update ready, including 1 security update.
+   *[other] { $security ->
+        [one] { $count } updates ready, including 1 security update.
+       *[other] { $count } updates ready, including { $security } security updates.
+    }
 }

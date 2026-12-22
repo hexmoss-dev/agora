@@ -141,7 +141,7 @@ fn updates_tab_prepares_offline_updates_and_prompts_restart() {
     driver.run_until("offline update completed", |d| {
         d.with(|app| matches!(app.offline_state(), OfflineUpdateState::CompletedSuccess))
     });
-    assert!(driver.shows("System updates installed successfully"));
+    assert!(driver.shows("System updates installed"));
 }
 
 #[test]
@@ -630,4 +630,30 @@ fn failed_update_check_never_claims_software_is_up_to_date() {
     assert!(!driver.shows("Software Is Up to Date"));
     assert!(driver.shows("Could Not Check for Updates"));
     assert!(driver.shows("metadata download timed out"));
+}
+
+#[test]
+fn selecting_tab_closes_active_search_and_checking_empty_updates_shows_loading() {
+    let config = FakeConfig {
+        native_availability: BackendAvailability::Unavailable("No PackageKit".to_owned()),
+        flatpak_availability: BackendAvailability::Unavailable("No Flatpak".to_owned()),
+        ..FakeConfig::default()
+    };
+    let (mut driver, _dir) = start_driver(config);
+
+    driver.shortcut("<Control>f");
+    driver.send(Message::SearchInput("firefox".to_owned()));
+    assert!(driver.with(|app| app.is_search_open() && !app.search_query().is_empty()));
+
+    driver.shortcut("<Control>3");
+    assert!(driver.with(|app| {
+        app.active_tab() == RootTab::Updates
+            && !app.is_search_open()
+            && app.search_query().is_empty()
+    }));
+    assert!(driver.shows("Software Is Up to Date"));
+
+    driver.send(Message::Backend(BackendEvent::UpdatesCheckStarted));
+    assert!(driver.shows("Checking for updates…"));
+    assert!(!driver.shows("Updates Available"));
 }
