@@ -2,6 +2,8 @@
 
 The software manager of the Meridian desktop, written in Rust on `meridian-toolkit`.
 
+![Agora browsing featured applications and categories in its catalog](data/screenshots/explore.png)
+
 ## What it does
 
 - Unifies Flatpak applications and native distribution packages in one catalog powered by AppStream, PackageKit, and dynamically loaded `libflatpak.so.0`.

@@ -53,6 +53,32 @@
     <control>keyboard</control>
     <control>touch</control>
   </supports>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/explore.png</image>
+      <caption>Browse featured applications, categories, and catalog listings</caption>
+      <caption xml:lang="uk">Перегляд рекомендованих програм, категорій і списку каталогу</caption>
+      <caption xml:lang="ru">Просмотр рекомендуемых приложений, категорий и списка каталога</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/details.png</image>
+      <caption>Inspect application sources, permissions, and package details before installing</caption>
+      <caption xml:lang="uk">Перегляд джерел програми, дозволів і подробиць пакунка перед встановленням</caption>
+      <caption xml:lang="ru">Просмотр источников приложения, разрешений и сведений о пакете перед установкой</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/installed.png</image>
+      <caption>Manage installed Flatpak and system applications alongside shared runtimes</caption>
+      <caption xml:lang="uk">Керування встановленими програмами Flatpak і системи разом зі спільними середовищами</caption>
+      <caption xml:lang="ru">Управление установленными приложениями Flatpak и системы вместе с общими средами</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/updates.png</image>
+      <caption>Apply application updates live and stage system package updates</caption>
+      <caption xml:lang="uk">Встановлення оновлень програм наживо й підготовка системних оновлень</caption>
+      <caption xml:lang="ru">Установка обновлений приложений без перезагрузки и подготовка системных обновлений</caption>
+    </screenshot>
+  </screenshots>
   <releases>
     <release version="0.1.0" date="2026-12-19">
       <description>
