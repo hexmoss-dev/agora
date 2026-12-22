@@ -66,6 +66,9 @@ check for updates in the background via a systemd user timer.
 find vendor -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -perm /111 -exec chmod -x {} +
 
 %build
+# Limit concurrent thin-LTO debuginfo=1 rustc links on 8 GiB Copr builders.
+%constrain_build -m 2400
+export RPM_BUILD_NCPUS="%{_smp_build_ncpus}"
 %{cargo_build}
 
 %cargo_license_summary
