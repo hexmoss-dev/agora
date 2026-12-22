@@ -450,6 +450,10 @@ impl Agora {
             Message::SelectTab(index) => {
                 self.active_tab = RootTab::from_index(index);
                 self.stack.clear();
+                self.search_open = false;
+                if !self.search_query.is_empty() {
+                    self.update_search_query(String::new());
+                }
                 None
             }
             Message::ToggleSearch => {
@@ -726,6 +730,9 @@ impl Agora {
     fn handle_updates(&mut self, message: Message) -> Option<Message> {
         match message {
             Message::RefreshUpdates => {
+                if !self.network_online || self.checking_updates {
+                    return None;
+                }
                 self.checking_updates = true;
                 self.updates_rev = self.updates_rev.wrapping_add(1);
                 self.backend

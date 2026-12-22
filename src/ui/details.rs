@@ -335,10 +335,12 @@ fn screenshots_block(entry: &AppEntry, active_index: usize) -> View<Message> {
 
     let prev = icon_button("go-previous-symbolic", tr!("action-previous-screenshot"))
         .small()
+        .flat()
         .enabled(clamped > 0)
         .on_press(Message::SelectScreenshot(clamped.saturating_sub(1)));
     let next = icon_button("go-next-symbolic", tr!("action-next-screenshot"))
         .small()
+        .flat()
         .enabled(clamped + 1 < count)
         .on_press(Message::SelectScreenshot((clamped + 1).min(count - 1)));
     let counter = label(format!("{} / {count}", clamped + 1))

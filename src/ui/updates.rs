@@ -8,7 +8,7 @@ use crate::{
     format::{format_bytes, format_version_change},
     model::{ActiveJob, OfflineUpdateState, PendingUpdate},
     tr,
-    ui::widgets::{app_icon_view, job_progress_row, source_kind_label},
+    ui::widgets::{app_icon_view, job_progress_row, loading_view, source_kind_label},
 };
 
 struct UpdatesMemoKey {
@@ -58,7 +58,10 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
 }
 
 fn build_updates_view(data: &UpdatesMemoKey) -> View<Message> {
-    if data.updates.is_empty() && !data.checking_updates && data.active_jobs.is_empty() {
+    if data.updates.is_empty() && data.active_jobs.is_empty() {
+        if data.checking_updates {
+            return loading_view(tr!("updates-checking"));
+        }
         if data.updates_check_failed {
             return check_failed_view(data);
         }
@@ -137,7 +140,10 @@ fn summary_header(data: &UpdatesMemoKey) -> View<Message> {
         .filter_map(|update| update.download_size)
         .sum();
     let busy = !data.active_jobs.is_empty();
-    let can_update = data.network_online && !data.checking_updates && !busy && count > 0;
+    let has_unprepared =
+        !data.offline_prepared || data.updates.iter().any(PendingUpdate::is_app_update);
+    let can_update =
+        data.network_online && !data.checking_updates && !busy && count > 0 && has_unprepared;
 
     let subtitle = if !data.network_online {
         tr!("updates-disabled-offline")
@@ -226,6 +232,13 @@ fn system_updates_group(data: &UpdatesMemoKey, updates: &[&PendingUpdate]) -> Vi
     let prepared = data.offline_prepared;
 
     let mut child_rows: Vec<View<Message>> = Vec::with_capacity(updates.len() + 1);
+    let action_title = if prepared {
+        tr!("updates-system-prepared-title")
+    } else if data.native_offline_updates {
+        tr!("updates-system-prepare-title")
+    } else {
+        tr!("updates-system-live-title")
+    };
     let action_label = if prepared {
         tr!("action-restart-update")
     } else if data.native_offline_updates {
@@ -238,7 +251,9 @@ fn system_updates_group(data: &UpdatesMemoKey, updates: &[&PendingUpdate]) -> Vi
     } else {
         Message::UpdateSystemGroup
     };
-    let action_reason = if !data.network_online && !prepared {
+    let action_reason = if prepared {
+        tr!("updates-prepared-explain")
+    } else if !data.network_online {
         tr!("updates-disabled-offline")
     } else if data.native_offline_updates {
         tr!("updates-offline-explain")
@@ -246,14 +261,12 @@ fn system_updates_group(data: &UpdatesMemoKey, updates: &[&PendingUpdate]) -> Vi
         tr!("updates-live-explain")
     };
 
-    let mut header_action = list_row(action_label.clone())
-        .subtitle(action_reason)
-        .suffix(
-            button(action_label)
-                .small()
-                .enabled((data.network_online || prepared) && data.active_jobs.is_empty())
-                .on_press(action_msg),
-        );
+    let mut header_action = list_row(action_title).subtitle(action_reason).suffix(
+        button(action_label)
+            .small()
+            .enabled((data.network_online || prepared) && data.active_jobs.is_empty())
+            .on_press(action_msg),
+    );
     if has_security {
         header_action =
             header_action.prefix(icon("security-high-symbolic", 18.0).color(paint::WARNING_TEXT));
