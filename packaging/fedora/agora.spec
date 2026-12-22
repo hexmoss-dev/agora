@@ -140,5 +140,5 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userunitdir}/agora-updates.timer
 
 %changelog
-* Sat Dec 19 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
-- Initial standalone Fedora package for Agora under io.github.meridian_de.agora
+* Tue Dec 22 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
+- Release 0.1.0 against meridian 0.7.0 crates

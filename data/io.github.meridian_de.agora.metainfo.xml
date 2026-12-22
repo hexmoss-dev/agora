@@ -80,7 +80,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.1.0" date="2026-12-19">
+    <release version="0.1.0" date="2026-12-22">
       <description>
         <p>Initial release of Agora for the Meridian desktop with Flatpak and PackageKit support, AppStream catalog browsing, permissions inspection, offline system updates, and background update checks.</p>
         <p xml:lang="uk">Перший випуск Agora для робочого столу Meridian із підтримкою Flatpak і PackageKit, каталогом AppStream, переглядом дозволів, офлайн-оновленнями системи та фоновою перевіркою оновлень.</p>
