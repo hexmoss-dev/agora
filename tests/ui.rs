@@ -611,3 +611,23 @@ fn catalog_snapshot_preserves_cached_screenshots_and_permissions() {
         );
     });
 }
+
+#[test]
+fn failed_update_check_never_claims_software_is_up_to_date() {
+    let config = FakeConfig {
+        native_availability: BackendAvailability::Unavailable("No PackageKit".to_owned()),
+        flatpak_availability: BackendAvailability::Unavailable("No Flatpak".to_owned()),
+        ..FakeConfig::default()
+    };
+    let (mut driver, _dir) = start_driver(config);
+    driver.shortcut("<Control>3");
+    assert!(driver.shows("Software Is Up to Date"));
+
+    driver.send(Message::Backend(BackendEvent::UpdatesCheckStarted));
+    driver.send(Message::Backend(BackendEvent::UpdatesCheckFailed(
+        BackendError::Failed("metadata download timed out".to_owned()),
+    )));
+    assert!(!driver.shows("Software Is Up to Date"));
+    assert!(driver.shows("Could Not Check for Updates"));
+    assert!(driver.shows("metadata download timed out"));
+}

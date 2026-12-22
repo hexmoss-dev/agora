@@ -70,9 +70,13 @@ async fn check_and_notify() -> Result<(), UpdateCheckError> {
     }
 
     let mut updates = if flatpak::is_available() {
-        meridian_loop::off_thread(|| flatpak::list_updates(true))
+        let (fp_updates, fp_error) = meridian_loop::off_thread(|| flatpak::list_updates(true))
             .await
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(error) = fp_error {
+            tracing::warn!("background Flatpak update query failed: {error}");
+        }
+        fp_updates
     } else {
         Vec::new()
     };

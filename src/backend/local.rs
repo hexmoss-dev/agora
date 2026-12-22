@@ -117,9 +117,6 @@ fn inspect_flatpakref(path: &Path) -> Result<LocalPackageInfo, BackendError> {
     let title = trimmed_key(&keyfile, "Flatpak Ref", "Title").unwrap_or_else(|| id.clone());
     let remote_url = trimmed_key(&keyfile, "Flatpak Ref", "Url");
     let branch = trimmed_key(&keyfile, "Flatpak Ref", "Branch");
-    let signed = keyfile
-        .raw("Flatpak Ref", "GPGKey", None)
-        .is_some_and(|val| !val.trim().is_empty());
 
     Ok(LocalPackageInfo {
         path: path.to_path_buf(),
@@ -129,7 +126,8 @@ fn inspect_flatpakref(path: &Path) -> Result<LocalPackageInfo, BackendError> {
         version: branch,
         summary: trimmed_key(&keyfile, "Flatpak Ref", "Comment"),
         remote_url,
-        signed,
+        // A downloaded descriptor carries its own GPGKey and is not pre-trusted.
+        signed: false,
         size_bytes,
     })
 }
@@ -146,9 +144,6 @@ fn inspect_flatpakrepo(path: &Path) -> Result<LocalPackageInfo, BackendError> {
     let title =
         trimmed_key(&keyfile, "Flatpak Repo", "Title").unwrap_or_else(|| file_stem_name(path));
     let remote_id = derive_remote_id(path, &title)?;
-    let signed = keyfile
-        .raw("Flatpak Repo", "GPGKey", None)
-        .is_some_and(|val| !val.trim().is_empty());
 
     Ok(LocalPackageInfo {
         path: path.to_path_buf(),
@@ -159,7 +154,8 @@ fn inspect_flatpakrepo(path: &Path) -> Result<LocalPackageInfo, BackendError> {
         summary: trimmed_key(&keyfile, "Flatpak Repo", "Comment")
             .or_else(|| trimmed_key(&keyfile, "Flatpak Repo", "Description")),
         remote_url: Some(remote_url),
-        signed,
+        // A downloaded repository file embeds its own GPGKey and is not pre-trusted.
+        signed: false,
         size_bytes,
     })
 }
@@ -264,7 +260,7 @@ mod tests {
         assert_eq!(ref_info.kind, LocalFileKind::FlatpakRef);
         assert_eq!(ref_info.name, "Demo App");
         assert_eq!(ref_info.id.as_deref(), Some("org.example.Demo"));
-        assert!(ref_info.signed);
+        assert!(!ref_info.signed);
 
         let repo_path = dir.path().join("flathub.flatpakrepo");
         fs::write(

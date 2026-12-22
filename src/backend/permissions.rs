@@ -13,6 +13,7 @@ const SENSITIVE_FS_PREFIXES: &[&str] = &[
     "~/.ssh",
     "~/.gnupg",
     "xdg-run/gvfs",
+    "xdg-run/keyring",
     "xdg-run/docker",
     "xdg-run/podman",
     "/etc",
@@ -168,7 +169,7 @@ fn parse_sockets(keyfile: &KeyFile, out: &mut Vec<PermissionItem>) {
     let sockets = active_tokens(keyfile, "Context", "sockets");
     let has = |name: &str| sockets.iter().any(|socket| socket == name);
 
-    if has("x11") {
+    if has("x11") || (has("fallback-x11") && !has("wayland")) {
         out.push(perm(
             "dialog-warning-symbolic",
             tr!("perm-x11-title"),
@@ -182,6 +183,38 @@ fn parse_sockets(keyfile: &KeyFile, out: &mut Vec<PermissionItem>) {
             tr!("perm-dbus-all-title"),
             tr!("perm-dbus-all-body"),
             PermissionLevel::Warning,
+        ));
+    }
+    if has("ssh-auth") {
+        out.push(perm(
+            "dialog-warning-symbolic",
+            tr!("perm-ssh-auth-title"),
+            tr!("perm-ssh-auth-body"),
+            PermissionLevel::Warning,
+        ));
+    }
+    if has("gpg-agent") {
+        out.push(perm(
+            "dialog-warning-symbolic",
+            tr!("perm-gpg-agent-title"),
+            tr!("perm-gpg-agent-body"),
+            PermissionLevel::Warning,
+        ));
+    }
+    if has("pcsc") {
+        out.push(perm(
+            "security-high-symbolic",
+            tr!("perm-pcsc-title"),
+            tr!("perm-pcsc-body"),
+            PermissionLevel::Moderate,
+        ));
+    }
+    if has("cups") {
+        out.push(perm(
+            "printer-symbolic",
+            tr!("perm-cups-title"),
+            tr!("perm-cups-body"),
+            PermissionLevel::Safe,
         ));
     }
     if has("pulseaudio") || has("pipewire") {
@@ -205,13 +238,23 @@ fn parse_devices(keyfile: &KeyFile, out: &mut Vec<PermissionItem>) {
             tr!("perm-devices-all-body"),
             PermissionLevel::Warning,
         ));
-    } else if has("dri") {
-        out.push(perm(
-            "computer-symbolic",
-            tr!("perm-gpu-title"),
-            tr!("perm-gpu-body"),
-            PermissionLevel::Safe,
-        ));
+    } else {
+        if has("dri") {
+            out.push(perm(
+                "computer-symbolic",
+                tr!("perm-gpu-title"),
+                tr!("perm-gpu-body"),
+                PermissionLevel::Safe,
+            ));
+        }
+        if has("kvm") {
+            out.push(perm(
+                "computer-symbolic",
+                tr!("perm-kvm-title"),
+                tr!("perm-kvm-body"),
+                PermissionLevel::Moderate,
+            ));
+        }
     }
 }
 
@@ -389,6 +432,53 @@ mod tests {
         ));
         assert!(
             ro_perms
+                .iter()
+                .any(|p| p.title == tr!("perm-sensitive-fs-title")
+                    && p.level == PermissionLevel::Warning)
+        );
+    }
+
+    #[test]
+    fn parses_agent_sockets_fallback_x11_kvm_and_keyring_fs() {
+        let ini = "[Context]\n\
+                   sockets=fallback-x11;ssh-auth;gpg-agent;pcsc;cups;\n\
+                   devices=kvm;\n\
+                   filesystems=xdg-run/keyring;\n";
+        let perms = parse_flatpak_permissions(ini);
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.title == tr!("perm-x11-title") && p.level == PermissionLevel::Warning)
+        );
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.title == tr!("perm-ssh-auth-title")
+                    && p.level == PermissionLevel::Warning)
+        );
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.title == tr!("perm-gpg-agent-title")
+                    && p.level == PermissionLevel::Warning)
+        );
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.title == tr!("perm-pcsc-title") && p.level == PermissionLevel::Moderate)
+        );
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.title == tr!("perm-cups-title") && p.level == PermissionLevel::Safe)
+        );
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.title == tr!("perm-kvm-title") && p.level == PermissionLevel::Moderate)
+        );
+        assert!(
+            perms
                 .iter()
                 .any(|p| p.title == tr!("perm-sensitive-fs-title")
                     && p.level == PermissionLevel::Warning)

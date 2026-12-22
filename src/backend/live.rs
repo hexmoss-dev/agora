@@ -77,6 +77,9 @@ struct LiveCoordinator {
     media_queue: VecDeque<(AppId, Option<usize>, bool)>,
     media_active_count: usize,
     permissions_in_flight: HashSet<OriginKey>,
+    permissions_queue: VecDeque<(AppId, OriginKey, bool)>,
+    permissions_active_count: usize,
+    network_online: bool,
     desktop_watch: Option<meridian_loop::Source>,
 }
 
@@ -115,6 +118,9 @@ impl LiveCoordinator {
             media_queue: VecDeque::new(),
             media_active_count: 0,
             permissions_in_flight: HashSet::new(),
+            permissions_queue: VecDeque::new(),
+            permissions_active_count: 0,
+            network_online: true,
             desktop_watch: None,
         }
     }
@@ -408,7 +414,13 @@ impl LiveCoordinator {
             .unwrap_or_default();
         let pk = this.borrow().pk.clone();
         if let Some(pk) = pk {
-            repos.extend(pk.list_repos().await.unwrap_or_default());
+            match pk.list_repos().await {
+                Ok(native_repos) => repos.extend(native_repos),
+                Err(error) => {
+                    tracing::warn!("could not list system repositories: {error}");
+                    this.borrow().emit(BackendEvent::NoticeError(error));
+                }
+            }
         }
         {
             let mut state = this.borrow_mut();

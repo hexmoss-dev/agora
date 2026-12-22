@@ -16,7 +16,7 @@ use libappstream::{
     gio,
     glib::{
         self,
-        ffi::{GFALSE, GTRUE},
+        ffi::GFALSE,
         translate::{FromGlibPtrFull, ToGlibPtr},
     },
 };
@@ -472,7 +472,7 @@ impl Installation {
             (self.api.installation_add_remote)(
                 self.raw.as_ptr(),
                 remote.as_ptr(),
-                GTRUE,
+                GFALSE,
                 ptr::null_mut(),
                 &raw mut err,
             )
