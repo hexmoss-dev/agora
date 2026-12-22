@@ -1,3 +1,5 @@
+mod catalog;
+
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -668,6 +670,7 @@ fn sample_apps(native_available: bool, flatpak_available: bool) -> Vec<AppEntry>
     if native_available {
         apps.push(sample_caret());
     }
+    catalog::append_extra_demo_apps(&mut apps, native_available, flatpak_available);
     apps.sort_by_key(|entry| entry.name.to_lowercase());
     apps
 }
@@ -738,7 +741,7 @@ fn sample_blender(native_available: bool, flatpak_available: bool) -> Option<App
         license: Some("GPL-3.0-or-later".to_owned()),
         age_rating: Some("All Ages".to_owned()),
         categories: vec![Category::Graphics, Category::Create],
-        icon: IconSource::Themed("applications-graphics".to_owned()),
+        icon: IconSource::Themed("blender".to_owned()),
         screenshots: vec![Screenshot {
             caption: Some("3D viewport workspace".to_owned()),
             thumbnail_url: None,
@@ -862,7 +865,7 @@ fn sample_vlc() -> AppEntry {
         license: Some("GPL-2.0-or-later".to_owned()),
         age_rating: Some("All Ages".to_owned()),
         categories: vec![Category::AudioVideo],
-        icon: IconSource::Themed("audio-x-generic".to_owned()),
+        icon: IconSource::Themed("vlc".to_owned()),
         screenshots: Vec::new(),
         releases: Vec::new(),
         links: AppLinks::default(),
