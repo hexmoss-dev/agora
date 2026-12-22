@@ -906,7 +906,7 @@ mod tests {
             bundle.remote = "flatpak".to_owned();
         }
 
-        let mut metainfo = sample_record("io.github.meridian_de.spiral", false);
+        let mut metainfo = sample_record("org.hexmoss.Spiral", false);
         metainfo.name = "Spiral".to_owned();
         metainfo.native_pkgnames.clear();
         metainfo.inferred_pkgnames = vec!["spiral".to_owned()];
@@ -938,7 +938,7 @@ mod tests {
 
         let spiral = merged
             .iter()
-            .find(|a| a.id.as_str() == "io.github.meridian_de.spiral")
+            .find(|a| a.id.as_str() == "org.hexmoss.Spiral")
             .expect("metainfo app matched");
         assert!(spiral.is_installed());
         assert_eq!(

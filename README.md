@@ -23,7 +23,7 @@ On Fedora, from [Copr](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/
     sudo dnf copr enable sachesi/meridian
     sudo dnf install agora
 
-Vendored source archives and checksums are attached to each [release](https://github.com/meridian-de/agora/releases).
+Vendored source archives and checksums are attached to each [release](https://github.com/hexmoss-dev/agora/releases).
 
 ## Building
 

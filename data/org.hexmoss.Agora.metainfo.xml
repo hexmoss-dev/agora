@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.meridian_de.agora</id>
+  <id>org.hexmoss.Agora</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Agora</name>
@@ -28,11 +28,14 @@
       <li xml:lang="ru">Установка обновлений Flatpak без перезагрузки и системных обновлений при перезагрузке</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.meridian_de.agora.desktop</launchable>
-  <url type="homepage">https://github.com/meridian-de/agora</url>
-  <url type="bugtracker">https://github.com/meridian-de/agora/issues</url>
-  <url type="vcs-browser">https://github.com/meridian-de/agora</url>
-  <developer id="io.github.meridian_de">
+  <launchable type="desktop-id">org.hexmoss.Agora.desktop</launchable>
+  <replaces>
+    <id>io.github.meridian_de.agora</id>
+  </replaces>
+  <url type="homepage">https://github.com/hexmoss-dev/agora</url>
+  <url type="bugtracker">https://github.com/hexmoss-dev/agora/issues</url>
+  <url type="vcs-browser">https://github.com/hexmoss-dev/agora</url>
+  <developer id="org.hexmoss">
     <name>sachesi</name>
     <name xml:lang="uk">sachesi</name>
     <name xml:lang="ru">sachesi</name>
@@ -55,25 +58,25 @@
   </supports>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/explore.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/agora/v0.1.0/data/screenshots/explore.png</image>
       <caption>Browse featured applications, categories, and catalog listings</caption>
       <caption xml:lang="uk">Перегляд рекомендованих програм, категорій і списку каталогу</caption>
       <caption xml:lang="ru">Просмотр рекомендуемых приложений, категорий и списка каталога</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/details.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/agora/v0.1.0/data/screenshots/details.png</image>
       <caption>Inspect application sources, permissions, and package details before installing</caption>
       <caption xml:lang="uk">Перегляд джерел програми, дозволів і подробиць пакунка перед встановленням</caption>
       <caption xml:lang="ru">Просмотр источников приложения, разрешений и сведений о пакете перед установкой</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/installed.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/agora/v0.1.0/data/screenshots/installed.png</image>
       <caption>Manage installed Flatpak and system applications alongside shared runtimes</caption>
       <caption xml:lang="uk">Керування встановленими програмами Flatpak і системи разом зі спільними середовищами</caption>
       <caption xml:lang="ru">Управление установленными приложениями Flatpak и системы вместе с общими средами</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/agora/v0.1.0/data/screenshots/updates.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/agora/v0.1.0/data/screenshots/updates.png</image>
       <caption>Apply application updates live and stage system package updates</caption>
       <caption xml:lang="uk">Встановлення оновлень програм наживо й підготовка системних оновлень</caption>
       <caption xml:lang="ru">Установка обновлений приложений без перезагрузки и подготовка системных обновлений</caption>

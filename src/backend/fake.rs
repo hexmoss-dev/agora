@@ -894,7 +894,7 @@ fn sample_vlc() -> AppEntry {
 
 fn sample_caret() -> AppEntry {
     AppEntry {
-        id: AppId("io.github.meridian_de.caret".to_owned()),
+        id: AppId("org.hexmoss.Caret".to_owned()),
         name: "Caret".to_owned(),
         summary: "GPU-accelerated terminal emulator".to_owned(),
         description_markup: "<p>Terminal emulator built on Meridian's toolkit with split panes and low-latency input.</p>".to_owned(),
@@ -906,7 +906,7 @@ fn sample_caret() -> AppEntry {
         screenshots: Vec::new(),
         releases: Vec::new(),
         links: AppLinks::default(),
-        launchable_desktop_id: Some("io.github.meridian_de.caret.desktop".to_owned()),
+        launchable_desktop_id: Some("org.hexmoss.Caret.desktop".to_owned()),
         origins: vec![OriginInfo {
             key: OriginKey::Native {
                 package_name: "caret".to_owned(),

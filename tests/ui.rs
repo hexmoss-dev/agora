@@ -70,9 +70,7 @@ fn uninstall_simulation_warns_about_native_dependents() {
     };
     let (mut driver, _dir) = start_driver(config);
 
-    driver.send(Message::OpenApp(AppId(
-        "io.github.meridian_de.caret".to_owned(),
-    )));
+    driver.send(Message::OpenApp(AppId("org.hexmoss.Caret".to_owned())));
     assert!(driver.shows("Unsandboxed"));
 
     driver.press("Uninstall");
@@ -434,9 +432,7 @@ fn canceling_job_network_changes_load_error_and_remote_validation_behave_honestl
 fn local_file_install_shows_inline_progress_and_uninstall_alert_names_source() {
     let (mut driver, _dir) = start_driver(FakeConfig::default());
 
-    driver.send(Message::OpenApp(AppId(
-        "io.github.meridian_de.caret".to_owned(),
-    )));
+    driver.send(Message::OpenApp(AppId("org.hexmoss.Caret".to_owned())));
     driver.press("Uninstall");
     driver.run_until("uninstall alert opens", |d| {
         d.with(|app| !matches!(app.modal(), ActiveModal::None))

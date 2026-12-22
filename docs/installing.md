@@ -7,7 +7,7 @@ Fedora 44, 45, and Rawhide, from the Copr project [sachesi/meridian](https://cop
     sudo dnf copr enable sachesi/meridian
     sudo dnf install agora
 
-Vendored source archives and checksums are attached to each [release](https://github.com/meridian-de/agora/releases).
+Vendored source archives and checksums are attached to each [release](https://github.com/hexmoss-dev/agora/releases).
 
 ## What you need
 
@@ -39,4 +39,4 @@ English strings are compiled into the binary; other languages are loaded at runt
     sudo just uninstall
     just prefix=$HOME/.local uninstall
 
-User preferences are stored under `$XDG_CONFIG_HOME/io.github.meridian_de.agora/`. Cached catalog snapshots, downloaded media, and update check state live under `$XDG_CACHE_HOME/agora/` and `$XDG_STATE_HOME/agora/` and can be removed safely.
+User preferences are stored under `$XDG_CONFIG_HOME/org.hexmoss.Agora/`. Cached catalog snapshots, downloaded media, and update check state live under `$XDG_CACHE_HOME/agora/` and `$XDG_STATE_HOME/agora/` and can be removed safely.

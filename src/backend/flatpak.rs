@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn validates_app_id_before_data_deletion() {
         assert!(is_safe_app_id("org.mozilla.firefox"));
-        assert!(is_safe_app_id("io.github.meridian_de.frame"));
+        assert!(is_safe_app_id("org.hexmoss.Frame"));
         assert!(!is_safe_app_id("../etc"));
         assert!(!is_safe_app_id("foo/bar"));
         assert!(!is_safe_app_id("nodot"));

@@ -6,7 +6,7 @@ rust-version = "1.92"
 authors = ["sachesi <xsachesi@pm.me>"]
 license = "GPL-3.0-or-later"
 description = "Software manager for the Meridian desktop"
-repository = "https://github.com/meridian-de/agora"
+repository = "https://github.com/hexmoss-dev/agora"
 readme = "README.md"
 publish = false
 
