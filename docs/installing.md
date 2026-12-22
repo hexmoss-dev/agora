@@ -39,4 +39,4 @@ English strings are compiled into the binary; other languages are loaded at runt
     sudo just uninstall
     just prefix=$HOME/.local uninstall
 
-User preferences are stored under `$XDG_CONFIG_HOME/meridian/`. Cached catalog snapshots, downloaded media, and update check state live under `$XDG_CACHE_HOME/agora/` and `$XDG_STATE_HOME/agora/` and can be removed safely.
+User preferences are stored under `$XDG_CONFIG_HOME/io.github.meridian_de.agora/`. Cached catalog snapshots, downloaded media, and update check state live under `$XDG_CACHE_HOME/agora/` and `$XDG_STATE_HOME/agora/` and can be removed safely.
