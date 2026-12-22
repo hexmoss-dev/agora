@@ -9,7 +9,7 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-app_id := "io.github.meridian_de.agora"
+app_id := "org.hexmoss.Agora"
 crate := "agora"
 prefix := env("PREFIX", "/usr/local")
 destdir := env("DESTDIR", "")

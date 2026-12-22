@@ -1,6 +1,6 @@
 # Contributing
 
-Bugs and ideas go to the [issue tracker](https://github.com/meridian-de/agora/issues).
+Bugs and ideas go to the [issue tracker](https://github.com/hexmoss-dev/agora/issues).
 
 Before a change goes in:
 
@@ -53,4 +53,4 @@ Warnings go to stderr; set `RUST_LOG=debug` for verbose logging.
 
 ## Localization
 
-User-visible strings go through `tr!` from `src/i18n.rs`, backed by `meridian-i18n` and the Fluent catalogs in `locale/<lang>/agora.ftl`. English (`locale/en-US/agora.ftl`) is compiled into the binary as the fallback; other languages are loaded at runtime from `locale/<lang>/agora.ftl` under the XDG data folders. Pass dynamic values as named variables (`tr!("toast-installed", name = name)`) so translations can reorder them, and pass numeric counts directly so Fluent selects plural forms. Desktop entry and AppStream metadata translations live inline in `data/io.github.meridian_de.agora.desktop` and `data/io.github.meridian_de.agora.metainfo.xml`.
+User-visible strings go through `tr!` from `src/i18n.rs`, backed by `meridian-i18n` and the Fluent catalogs in `locale/<lang>/agora.ftl`. English (`locale/en-US/agora.ftl`) is compiled into the binary as the fallback; other languages are loaded at runtime from `locale/<lang>/agora.ftl` under the XDG data folders. Pass dynamic values as named variables (`tr!("toast-installed", name = name)`) so translations can reorder them, and pass numeric counts directly so Fluent selects plural forms. Desktop entry and AppStream metadata translations live inline in `data/org.hexmoss.Agora.desktop` and `data/org.hexmoss.Agora.metainfo.xml`.

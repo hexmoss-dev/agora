@@ -54,4 +54,4 @@ Open the window menu to manage Software Sources or Preferences (`Ctrl+,`):
 
 ## Configuration and environment
 
-Preferences are managed through `meridian-toolkit` settings under `$XDG_CONFIG_HOME/io.github.meridian_de.agora/`. Catalog snapshots and downloaded icons and screenshots are cached in `$XDG_CACHE_HOME/agora/`. Background update notifications deduplicate state in `$XDG_STATE_HOME/agora/`. Set `RUST_LOG=agora=debug` to enable diagnostic logging on stderr.
+Preferences are managed through `meridian-toolkit` settings under `$XDG_CONFIG_HOME/org.hexmoss.Agora/`. Catalog snapshots and downloaded icons and screenshots are cached in `$XDG_CACHE_HOME/agora/`. Background update notifications deduplicate state in `$XDG_STATE_HOME/agora/`. Set `RUST_LOG=agora=debug` to enable diagnostic logging on stderr.

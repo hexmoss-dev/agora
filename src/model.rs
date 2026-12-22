@@ -3,7 +3,7 @@ use std::{fmt, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const APP_ID: &str = "io.github.meridian_de.agora";
+pub const APP_ID: &str = "org.hexmoss.Agora";
 pub const MAX_SEARCH_APPS: usize = 200;
 pub const MAX_SEARCH_SYSTEM_PACKAGES: usize = 100;
 
