@@ -255,39 +255,48 @@ pub fn list_updates(refresh_remote: bool) -> (Vec<PendingUpdate>, Option<Backend
                     )
                 })
                 .flatten();
-            let is_runtime = item.kind == RefKind::Runtime;
-            let name = item
-                .appdata_name
-                .filter(|val| !val.is_empty())
-                .unwrap_or_else(|| item.name.clone());
-            let new_version = item.branch.clone();
-            let origin = OriginKey::Flatpak {
-                scope,
-                remote: item.origin,
-                ref_name: item.ref_name,
-            };
-            updates.push(PendingUpdate {
-                id: origin.stable_id(),
-                app_id: (!is_runtime).then(|| AppId::normalized(&item.name)),
-                origin,
-                name,
-                summary: item.appdata_summary.unwrap_or_default(),
-                icon: if is_runtime {
-                    IconSource::Fallback
-                } else {
-                    IconSource::Themed(item.name)
-                },
-                old_version: item.appdata_version.filter(|val| !val.is_empty()),
-                new_version,
-                download_size,
-                severity: UpdateSeverity::Normal,
-                changelog: None,
-                requires_restart: false,
-                is_runtime,
-            });
+            updates.push(pending_update_from_ref(scope, item, download_size));
         }
     }
     (updates, first_error)
+}
+
+fn pending_update_from_ref(
+    scope: FlatpakScope,
+    item: flatpak_dl::UpdateRefInfo,
+    download_size: Option<u64>,
+) -> PendingUpdate {
+    let is_runtime = item.kind == RefKind::Runtime;
+    let name = item
+        .appdata_name
+        .filter(|val| !val.is_empty())
+        .unwrap_or_else(|| item.name.clone());
+    let new_version = item.branch;
+    let origin = OriginKey::Flatpak {
+        scope,
+        remote: item.origin,
+        ref_name: item.ref_name,
+    };
+    PendingUpdate {
+        id: origin.stable_id(),
+        app_id: (!is_runtime).then(|| AppId::normalized(&item.name)),
+        origin,
+        name,
+        summary: item.appdata_summary.unwrap_or_default(),
+        icon: if is_runtime {
+            IconSource::Fallback
+        } else {
+            IconSource::Themed(item.name)
+        },
+        old_version: item.appdata_version.filter(|val| !val.is_empty()),
+        new_version,
+        latest_commit: item.latest_commit.filter(|val| !val.is_empty()),
+        download_size,
+        severity: UpdateSeverity::Normal,
+        changelog: None,
+        requires_restart: false,
+        is_runtime,
+    }
 }
 
 pub fn fetch_permissions(
@@ -704,5 +713,39 @@ mod tests {
             )
         );
         assert!(parse_flatpak_ref_parts("invalid/ref").is_none());
+    }
+
+    #[test]
+    fn preserves_latest_commit_on_flatpak_pending_update() {
+        let info = flatpak_dl::UpdateRefInfo {
+            ref_name: "app/org.mozilla.firefox/aarch64/stable".to_owned(),
+            name: "org.mozilla.firefox".to_owned(),
+            arch: Some("aarch64".to_owned()),
+            branch: "stable".to_owned(),
+            origin: "flathub".to_owned(),
+            kind: RefKind::App,
+            appdata_name: Some("Firefox".to_owned()),
+            appdata_summary: Some("Web Browser".to_owned()),
+            appdata_version: Some("134.0".to_owned()),
+            latest_commit: Some("abcdef1234567890".to_owned()),
+        };
+        let update = pending_update_from_ref(FlatpakScope::System, info, Some(1024));
+        assert_eq!(update.new_version, "stable");
+        assert_eq!(update.latest_commit.as_deref(), Some("abcdef1234567890"));
+
+        let empty_commit_info = flatpak_dl::UpdateRefInfo {
+            ref_name: "app/org.mozilla.firefox/aarch64/stable".to_owned(),
+            name: "org.mozilla.firefox".to_owned(),
+            arch: Some("aarch64".to_owned()),
+            branch: "stable".to_owned(),
+            origin: "flathub".to_owned(),
+            kind: RefKind::App,
+            appdata_name: None,
+            appdata_summary: None,
+            appdata_version: None,
+            latest_commit: Some(String::new()),
+        };
+        let empty = pending_update_from_ref(FlatpakScope::User, empty_commit_info, None);
+        assert_eq!(empty.latest_commit, None);
     }
 }

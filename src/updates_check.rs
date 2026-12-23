@@ -199,7 +199,14 @@ async fn collect_available_updates() -> (Vec<PendingUpdate>, Vec<String>) {
 pub fn fingerprint_updates(updates: &[PendingUpdate]) -> Vec<String> {
     let mut keys: Vec<String> = updates
         .iter()
-        .map(|item| format!("{}={}", item.origin.stable_id(), item.new_version))
+        .map(|item| {
+            let revision = item
+                .latest_commit
+                .as_deref()
+                .filter(|commit| !commit.is_empty())
+                .unwrap_or(&item.new_version);
+            format!("{}={revision}", item.origin.stable_id())
+        })
         .collect();
     keys.sort();
     keys.dedup();
@@ -255,6 +262,7 @@ mod tests {
             icon: IconSource::Fallback,
             old_version: None,
             new_version: ver.to_owned(),
+            latest_commit: None,
             download_size: None,
             severity: UpdateSeverity::Normal,
             changelog: None,
@@ -338,5 +346,29 @@ mod tests {
         security.severity = UpdateSeverity::Security;
         let urgent = build_updates_notification(&[security]);
         assert_eq!(urgent.priority, Priority::High);
+    }
+
+    #[test]
+    fn flatpak_new_commit_on_same_branch_changes_fingerprint_and_renotifies() {
+        let mut first_build = sample_update("org.mozilla.firefox", "stable");
+        first_build.latest_commit = Some("1111aaaa".to_owned());
+
+        let mut second_build = sample_update("org.mozilla.firefox", "stable");
+        second_build.latest_commit = Some("2222bbbb".to_owned());
+
+        let first = fingerprint_updates(std::slice::from_ref(&first_build));
+        let same = fingerprint_updates(std::slice::from_ref(&first_build));
+        let second = fingerprint_updates(std::slice::from_ref(&second_build));
+
+        assert!(!should_notify(&first, &same));
+        assert_ne!(first, second);
+        assert!(should_notify(&first, &second));
+
+        let mut empty_commit = sample_update("org.mozilla.firefox", "stable");
+        empty_commit.latest_commit = Some(String::new());
+        assert_eq!(
+            fingerprint_updates(&[empty_commit]),
+            vec!["flatpak:user:flathub:app/org.mozilla.firefox/x86_64/stable=stable"]
+        );
     }
 }
