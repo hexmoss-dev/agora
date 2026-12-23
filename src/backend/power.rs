@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Properties};
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::{model::BackendError, settings::AgoraPreferences};
 
@@ -20,7 +20,17 @@ const NM_STATE_CONNECTED_SITE: u32 = 60;
 const SYSTEMD_SERVICE: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_IFACE: &str = "org.freedesktop.systemd1.Manager";
+const SYSTEMD_UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
 const UPDATE_TIMER_UNIT: &str = "agora-updates.timer";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerReconcileAction {
+    None,
+    EnableAndStart { write_override: bool },
+    Start { write_override: bool },
+    SyncOverride,
+    DisableAndStop,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkStatus {
@@ -95,23 +105,178 @@ pub async fn request_reboot() -> Result<(), BackendError> {
 }
 
 pub async fn sync_update_timer(prefs: &AgoraPreferences) {
-    let dir: PathBuf = meridian_dirs::config_home()
-        .join("systemd")
-        .join("user")
-        .join("agora-updates.timer.d");
-    let dropin = dir.join("override.conf");
-    let prefs_owned = prefs.clone();
-
-    let written =
-        meridian_loop::off_thread(move || write_timer_override(&dir, &dropin, &prefs_owned)).await;
-    if !matches!(written, Ok(Ok(()))) {
-        tracing::warn!("could not write update timer override");
+    let (dir, dropin) = timer_override_paths();
+    if !write_override_off_thread(&dir, &dropin, prefs).await {
         return;
     }
 
     let Ok(session) = bus::session().await else {
         return;
     };
+    reload_systemd(&session).await;
+    set_timer_enabled(&session, prefs.auto_check_updates).await;
+    set_timer_active(&session, prefs.auto_check_updates).await;
+}
+
+pub async fn reconcile_update_timer(prefs: &AgoraPreferences) {
+    let Ok(session) = bus::session().await else {
+        return;
+    };
+    let Some(unit_file_state) = query_timer_file_state(&session).await else {
+        return;
+    };
+    let active_state = query_timer_active_state(&session).await;
+    let (dir, dropin) = timer_override_paths();
+    let dropin_read = dropin.clone();
+    let existing_override =
+        meridian_loop::off_thread(move || fs::read_to_string(&dropin_read).ok())
+            .await
+            .ok()
+            .flatten();
+
+    match plan_startup_timer_reconcile(
+        prefs,
+        &unit_file_state,
+        &active_state,
+        existing_override.as_deref(),
+    ) {
+        TimerReconcileAction::None => {}
+        TimerReconcileAction::EnableAndStart { write_override } => {
+            if write_override && !write_override_off_thread(&dir, &dropin, prefs).await {
+                return;
+            }
+            reload_systemd(&session).await;
+            set_timer_enabled(&session, true).await;
+            set_timer_active(&session, true).await;
+        }
+        TimerReconcileAction::Start { write_override } => {
+            if write_override && !write_override_off_thread(&dir, &dropin, prefs).await {
+                return;
+            }
+            reload_systemd(&session).await;
+            set_timer_active(&session, true).await;
+        }
+        TimerReconcileAction::SyncOverride => {
+            if write_override_off_thread(&dir, &dropin, prefs).await {
+                reload_systemd(&session).await;
+            }
+        }
+        TimerReconcileAction::DisableAndStop => {
+            set_timer_enabled(&session, false).await;
+            set_timer_active(&session, false).await;
+        }
+    }
+}
+
+pub fn plan_startup_timer_reconcile(
+    prefs: &AgoraPreferences,
+    unit_file_state: &str,
+    active_state: &str,
+    existing_override: Option<&str>,
+) -> TimerReconcileAction {
+    if matches!(unit_file_state, "masked" | "masked-runtime") {
+        return TimerReconcileAction::None;
+    }
+    let is_enabled = matches!(unit_file_state, "enabled" | "enabled-runtime");
+    let is_active = matches!(active_state, "active" | "activating" | "reloading");
+    if !prefs.auto_check_updates {
+        return if is_enabled || is_active {
+            TimerReconcileAction::DisableAndStop
+        } else {
+            TimerReconcileAction::None
+        };
+    }
+
+    let desired_override = render_timer_override(prefs);
+    let override_matches = existing_override == Some(desired_override.as_str());
+    if unit_file_state == "disabled" {
+        if existing_override.is_some() {
+            // Preserve an explicit `systemctl --user disable` once Agora has synced the drop-in.
+            return TimerReconcileAction::None;
+        }
+        return TimerReconcileAction::EnableAndStart {
+            write_override: true,
+        };
+    }
+    if is_enabled || matches!(unit_file_state, "static" | "indirect") {
+        if !is_active {
+            return TimerReconcileAction::Start {
+                write_override: !override_matches,
+            };
+        }
+        if !override_matches {
+            return TimerReconcileAction::SyncOverride;
+        }
+    }
+    TimerReconcileAction::None
+}
+
+fn timer_override_paths() -> (PathBuf, PathBuf) {
+    let dir = meridian_dirs::config_home()
+        .join("systemd")
+        .join("user")
+        .join("agora-updates.timer.d");
+    let dropin = dir.join("override.conf");
+    (dir, dropin)
+}
+
+async fn write_override_off_thread(
+    dir: &std::path::Path,
+    dropin: &std::path::Path,
+    prefs: &AgoraPreferences,
+) -> bool {
+    let dir = dir.to_path_buf();
+    let dropin = dropin.to_path_buf();
+    let prefs_owned = prefs.clone();
+    let written =
+        meridian_loop::off_thread(move || write_timer_override(&dir, &dropin, &prefs_owned)).await;
+    if !matches!(written, Ok(Ok(()))) {
+        tracing::warn!("could not write update timer override");
+        return false;
+    }
+    true
+}
+
+async fn query_timer_file_state(session: &zbus::Connection) -> Option<String> {
+    let reply = session
+        .call_method(
+            Some(SYSTEMD_SERVICE),
+            SYSTEMD_PATH,
+            Some(SYSTEMD_IFACE),
+            "GetUnitFileState",
+            &(UPDATE_TIMER_UNIT,),
+        )
+        .await
+        .ok()?;
+    reply.body().deserialize::<(String,)>().ok().map(|(s,)| s)
+}
+
+async fn query_timer_active_state(session: &zbus::Connection) -> String {
+    let Ok(reply) = session
+        .call_method(
+            Some(SYSTEMD_SERVICE),
+            SYSTEMD_PATH,
+            Some(SYSTEMD_IFACE),
+            "GetUnit",
+            &(UPDATE_TIMER_UNIT,),
+        )
+        .await
+    else {
+        return "inactive".to_owned();
+    };
+    let Ok((unit_path,)) = reply.body().deserialize::<(OwnedObjectPath,)>() else {
+        return "inactive".to_owned();
+    };
+    read_string_prop(
+        session,
+        (SYSTEMD_SERVICE, unit_path.as_str(), SYSTEMD_UNIT_IFACE),
+        "ActiveState",
+    )
+    .await
+    .unwrap_or_else(|| "inactive".to_owned())
+}
+
+async fn reload_systemd(session: &zbus::Connection) {
     if let Err(error) = session
         .call_method(
             Some(SYSTEMD_SERVICE),
@@ -124,8 +289,11 @@ pub async fn sync_update_timer(prefs: &AgoraPreferences) {
     {
         tracing::warn!("could not reload user systemd daemon: {error}");
     }
+}
+
+async fn set_timer_enabled(session: &zbus::Connection, enabled: bool) {
     let units = [UPDATE_TIMER_UNIT];
-    let unit_file_result = if prefs.auto_check_updates {
+    let result = if enabled {
         session
             .call_method(
                 Some(SYSTEMD_SERVICE),
@@ -146,14 +314,13 @@ pub async fn sync_update_timer(prefs: &AgoraPreferences) {
             )
             .await
     };
-    if let Err(error) = unit_file_result {
+    if let Err(error) = result {
         tracing::warn!("could not persist {UPDATE_TIMER_UNIT} enablement: {error}");
     }
-    let action = if prefs.auto_check_updates {
-        "StartUnit"
-    } else {
-        "StopUnit"
-    };
+}
+
+async fn set_timer_active(session: &zbus::Connection, active: bool) {
+    let action = if active { "StartUnit" } else { "StopUnit" };
     if let Err(error) = session
         .call_method(
             Some(SYSTEMD_SERVICE),
@@ -168,14 +335,18 @@ pub async fn sync_update_timer(prefs: &AgoraPreferences) {
     }
 }
 
+pub fn render_timer_override(prefs: &AgoraPreferences) -> String {
+    let duration = prefs.check_interval.systemd_duration();
+    format!("[Timer]\nOnUnitActiveSec=\nOnUnitActiveSec={duration}\n")
+}
+
 pub fn write_timer_override(
     dir: &std::path::Path,
     dropin: &std::path::Path,
     prefs: &AgoraPreferences,
 ) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    let duration = prefs.check_interval.systemd_duration();
-    let content = format!("[Timer]\nOnUnitActiveSec=\nOnUnitActiveSec={duration}\n");
+    let content = render_timer_override(prefs);
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut tmp, content.as_bytes())?;
     tmp.as_file().sync_all()?;
@@ -202,6 +373,25 @@ async fn read_u32_prop(
     u32::try_from(&val).ok()
 }
 
+async fn read_string_prop(
+    conn: &zbus::Connection,
+    (service, path, iface): (&str, &str, &str),
+    name: &str,
+) -> Option<String> {
+    let reply = conn
+        .call_method(
+            Some(service),
+            path,
+            Some(bus::PROPERTIES),
+            "Get",
+            &(iface, name),
+        )
+        .await
+        .ok()?;
+    let (val,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    String::try_from(val).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +411,80 @@ mod tests {
         assert!(!is_nm_state_online(50));
         assert!(is_nm_state_online(60));
         assert!(is_nm_state_online(70));
+    }
+
+    #[test]
+    fn startup_timer_reconcile_enables_fresh_install_and_respects_manual_disable_or_mask() {
+        let default_prefs = AgoraPreferences::default();
+        let default_override = render_timer_override(&default_prefs);
+
+        assert_eq!(
+            plan_startup_timer_reconcile(&default_prefs, "disabled", "inactive", None),
+            TimerReconcileAction::EnableAndStart {
+                write_override: true
+            }
+        );
+        assert_eq!(
+            plan_startup_timer_reconcile(
+                &default_prefs,
+                "disabled",
+                "inactive",
+                Some(&default_override),
+            ),
+            TimerReconcileAction::None
+        );
+        assert_eq!(
+            plan_startup_timer_reconcile(&default_prefs, "masked", "inactive", None),
+            TimerReconcileAction::None
+        );
+        assert_eq!(
+            plan_startup_timer_reconcile(&default_prefs, "masked-runtime", "inactive", None),
+            TimerReconcileAction::None
+        );
+        assert_eq!(
+            plan_startup_timer_reconcile(&default_prefs, "enabled", "inactive", None),
+            TimerReconcileAction::Start {
+                write_override: true
+            }
+        );
+        assert_eq!(
+            plan_startup_timer_reconcile(
+                &default_prefs,
+                "enabled",
+                "active",
+                Some(&default_override),
+            ),
+            TimerReconcileAction::None
+        );
+        let weekly = AgoraPreferences {
+            check_interval: CheckInterval::Weekly,
+            ..AgoraPreferences::default()
+        };
+        assert_eq!(
+            plan_startup_timer_reconcile(&weekly, "enabled", "active", Some(&default_override)),
+            TimerReconcileAction::SyncOverride
+        );
+        let disabled_prefs = AgoraPreferences {
+            auto_check_updates: false,
+            ..AgoraPreferences::default()
+        };
+        assert_eq!(
+            plan_startup_timer_reconcile(
+                &disabled_prefs,
+                "enabled",
+                "active",
+                Some(&default_override),
+            ),
+            TimerReconcileAction::DisableAndStop
+        );
+        assert_eq!(
+            plan_startup_timer_reconcile(
+                &disabled_prefs,
+                "disabled",
+                "inactive",
+                Some(&default_override),
+            ),
+            TimerReconcileAction::None
+        );
     }
 }

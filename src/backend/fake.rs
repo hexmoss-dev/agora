@@ -207,7 +207,8 @@ impl FakeState {
                     })
                     .await;
             }
-            BackendCommand::SyncUpdateTimer { .. } => {}
+            BackendCommand::SyncUpdateTimer { .. }
+            | BackendCommand::ReconcileUpdateTimer { .. } => {}
         }
     }
 

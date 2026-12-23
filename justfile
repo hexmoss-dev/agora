@@ -15,7 +15,7 @@ prefix := env("PREFIX", "/usr/local")
 destdir := env("DESTDIR", "")
 bindir := destdir + prefix + "/bin"
 datadir := destdir + prefix + "/share"
-userunitdir := destdir + prefix + "/lib/systemd/user"
+userunitdir := datadir + "/systemd/user"
 release := "target/release"
 translations := `(ls locale/*/agora.ftl | grep -v /en-US/ || true) | paste -sd' ' -`
 
@@ -63,16 +63,19 @@ install:
     for file in {{translations}}; do install -Dm644 "$file" "{{datadir}}/$file"; done
     [ -n "{{destdir}}" ] || update-desktop-database -q "{{datadir}}/applications" || true
     [ -n "{{destdir}}" ] || gtk4-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || gtk-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || true
+    [ -n "{{destdir}}" ] || [ "$(id -u)" -eq 0 ] || { systemctl --user daemon-reload && systemctl --user enable --now agora-updates.timer; } || true
     @echo "installed to {{prefix}}"
 
 # Remove what install put in place, with the same prefix.
 uninstall:
+    [ -n "{{destdir}}" ] || [ "$(id -u)" -eq 0 ] || systemctl --user disable --now agora-updates.timer || true
     rm -f "{{bindir}}/{{crate}}"
     rm -f "{{datadir}}/applications/{{app_id}}.desktop" "{{datadir}}/metainfo/{{app_id}}.metainfo.xml"
     rm -f "{{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg" "{{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg"
     rm -f "{{datadir}}/dbus-1/services/{{app_id}}.service"
     rm -f "{{userunitdir}}/agora-updates.service" "{{userunitdir}}/agora-updates.timer"
     for file in {{translations}}; do rm -f "{{datadir}}/$file"; done
+    [ -n "{{destdir}}" ] || [ "$(id -u)" -eq 0 ] || systemctl --user daemon-reload || true
     [ -n "{{destdir}}" ] || update-desktop-database -q "{{datadir}}/applications" || true
     [ -n "{{destdir}}" ] || gtk4-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || gtk-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || true
 
