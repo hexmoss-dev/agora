@@ -42,9 +42,7 @@ fn main() -> ExitCode {
 
     let about = About::default()
         .icon(APP_ID)
-        .name("Agora")
         .version(env!("CARGO_PKG_VERSION"))
-        .developer("sachesi")
         .website("https://github.com/hexmoss-dev/agora")
         .issues("https://github.com/hexmoss-dev/agora/issues")
         .license("GPL-3.0-or-later")
