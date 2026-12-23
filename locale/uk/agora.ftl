@@ -355,3 +355,7 @@ notification-updates-security-body = { $count ->
     [few] Готові { $count } оновлення, зокрема оновлення безпеки ({ $security }).
    *[other] Готово { $count } оновлень, зокрема оновлення безпеки ({ $security }).
 }
+notification-install-complete-title = Встановлення завершено
+notification-remove-complete-title = Видалення завершено
+notification-update-complete-title = Програми оновлено
+notification-offline-ready-title = Перезавантажте для оновлення

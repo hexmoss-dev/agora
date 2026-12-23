@@ -4,12 +4,17 @@ mod message;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use meridian_toolkit::{Display, prelude::*, settings::Settings};
+use meridian_toolkit::{
+    Display,
+    notifications::{Notification, Notifier},
+    prelude::*,
+    settings::Settings,
+};
 
 pub use message::{ActiveModal, LaunchError, Message, PushedPage, RootTab};
 
 use crate::{
-    backend::{BackendCommand, BackendEvent, BackendHandle},
+    backend::{BackendCommand, BackendHandle},
     catalog::media::validate_external_link,
     model::{
         APP_ID, ActiveJob, AppEntry, AppId, BackendAvailability, Category, FlatpakScope,
@@ -67,7 +72,10 @@ pub struct Agora {
     pub(crate) last_checked_epoch: Option<i64>,
     pub(crate) error_banner: Option<String>,
     pending_app_uri: Option<String>,
-    backend_sub_id: u64,
+    pub(crate) backend_sub_id: u64,
+    pub(crate) notifier: Option<Notifier>,
+    pub(crate) last_notification: Option<Notification>,
+    pub(crate) offline_prepared_notified: bool,
 }
 
 impl Agora {
@@ -82,6 +90,7 @@ impl Agora {
         backend.send(BackendCommand::ReconcileUpdateTimer {
             prefs: prefs.clone(),
         });
+        let notifier = display.is_some().then(|| Notifier::new(APP_ID, "Agora"));
         Self {
             sender,
             display,
@@ -128,6 +137,9 @@ impl Agora {
             error_banner: None,
             pending_app_uri: None,
             backend_sub_id: 1,
+            notifier,
+            last_notification: None,
+            offline_prepared_notified: false,
         }
     }
 
@@ -171,6 +183,10 @@ impl Agora {
 
     pub const fn offline_state(&self) -> &OfflineUpdateState {
         &self.offline_state
+    }
+
+    pub fn last_desktop_notification(&self) -> Option<&Notification> {
+        self.last_notification.as_ref()
     }
 
     pub fn has_active_jobs(&self) -> bool {
@@ -448,15 +464,19 @@ impl Agora {
         }
     }
 
+    pub(super) fn select_tab(&mut self, tab: RootTab) {
+        self.active_tab = tab;
+        self.stack.clear();
+        self.search_open = false;
+        if !self.search_query.is_empty() {
+            self.update_search_query(String::new());
+        }
+    }
+
     fn handle_navigation(&mut self, message: Message) -> Option<Message> {
         match message {
             Message::SelectTab(index) => {
-                self.active_tab = RootTab::from_index(index);
-                self.stack.clear();
-                self.search_open = false;
-                if !self.search_query.is_empty() {
-                    self.update_search_query(String::new());
-                }
+                self.select_tab(RootTab::from_index(index));
                 None
             }
             Message::ToggleSearch => {
@@ -861,6 +881,7 @@ impl Agora {
         match message {
             Message::Backend(event) => self.handle_backend_event(event),
             Message::PrefsChanged(prefs) => self.prefs = prefs,
+            Message::NotificationAction(action) => self.handle_notification_action(action),
             Message::SetSearchFilter(filter) => {
                 self.search_filter = filter;
                 self.refresh_matched_apps();
@@ -955,37 +976,17 @@ impl App for Agora {
     }
 
     fn subscriptions(&self, _cx: &Context) -> Vec<Subscription<Message>> {
-        let key = BackendEventsKey {
-            id: self.backend_sub_id,
-            rx: self.backend.events(),
-        };
-        let backend_sub = Subscription::new(key, listen_backend_events);
-        let prefs_sub = self
-            .settings
-            .followed::<AgoraPreferences>()
-            .map(Message::PrefsChanged);
-        vec![backend_sub, prefs_sub]
-    }
-}
-
-#[derive(Clone)]
-struct BackendEventsKey {
-    id: u64,
-    rx: async_channel::Receiver<BackendEvent>,
-}
-
-impl PartialEq for BackendEventsKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-fn listen_backend_events(key: BackendEventsKey, sender: Sender<Message>) -> meridian_loop::Task {
-    meridian_loop::Task::start(async move {
-        while let Ok(event) = key.rx.recv().await {
-            sender.send(Message::Backend(event));
+        let mut subs = vec![
+            self.backend_events_subscription(),
+            self.settings
+                .followed::<AgoraPreferences>()
+                .map(Message::PrefsChanged),
+        ];
+        if let Some(notifier) = &self.notifier {
+            subs.push(notifier.actions().map(Message::NotificationAction));
         }
-    })
+        subs
+    }
 }
 
 pub fn default_settings() -> Settings {

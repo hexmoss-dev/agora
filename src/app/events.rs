@@ -1,16 +1,21 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use meridian_toolkit::{
+    notifications::{Notification, NotificationAction, Priority},
+    prelude::*,
+};
+
 use crate::{
     backend::{BackendCommand, BackendEvent, CatalogSnapshot},
     model::{
-        AppEntry, AppId, BackendError, FlatpakScope, IconSource, JobPhase, OriginKey,
-        PermissionItem,
+        APP_ID, ActiveJob, AppEntry, AppId, BackendError, FlatpakScope, IconSource, JobKind,
+        JobPhase, OfflineUpdateState, OriginKey, PermissionItem,
     },
     tr,
 };
 
 use super::{
-    ActiveModal, Agora, PushedPage,
+    ActiveModal, Agora, Message, PushedPage, RootTab,
     launch::{
         build_search_index, compute_category_apps, compute_category_counts, compute_featured_apps,
         compute_installed_apps, compute_more_app_indices,
@@ -18,7 +23,57 @@ use super::{
 };
 
 impl Agora {
+    pub(super) fn backend_events_subscription(&self) -> Subscription<Message> {
+        let key = BackendEventsKey {
+            id: self.backend_sub_id,
+            rx: self.backend.events(),
+        };
+        Subscription::new(key, listen_backend_events)
+    }
+
+    pub(super) fn handle_notification_action(&mut self, action: NotificationAction) {
+        if let Some(token) = action.activation_token {
+            self.sender.activate(token);
+        } else {
+            self.sender.raise();
+        }
+        if action.action == "show-updates" {
+            self.select_tab(RootTab::Updates);
+        }
+    }
+
+    fn send_desktop_notification(&mut self, note: Notification) {
+        self.last_notification = Some(note.clone());
+        let Some(notifier) = self.notifier.clone() else {
+            return;
+        };
+        meridian_loop::spawn(async move {
+            if let Err(error) = notifier.send(&note).await {
+                tracing::warn!("could not send desktop notification: {error}");
+            }
+        });
+    }
+
+    fn reconcile_offline_notification(&mut self, initial_load: bool) {
+        if initial_load {
+            self.offline_prepared_notified =
+                matches!(self.offline_state, OfflineUpdateState::Prepared { .. });
+            return;
+        }
+        match self.offline_state {
+            OfflineUpdateState::Prepared { count } if count > 0 => {
+                if !self.offline_prepared_notified {
+                    self.offline_prepared_notified = true;
+                    let body = tr!("banner-offline-ready", count = count as u64);
+                    self.send_desktop_notification(offline_ready_notification(body));
+                }
+            }
+            _ => self.offline_prepared_notified = false,
+        }
+    }
+
     pub(super) fn apply_snapshot(&mut self, mut snapshot: CatalogSnapshot) {
+        let was_loading = self.loading;
         self.loading = false;
         self.checking_updates = false;
         preserve_cached_app_state(&self.apps, &self.apps_by_id, &mut snapshot.apps);
@@ -39,6 +94,7 @@ impl Agora {
         self.flatpak_availability = snapshot.flatpak_availability;
         self.notify_backend_availability_once();
         self.offline_state = snapshot.offline_state;
+        self.reconcile_offline_notification(was_loading);
         self.network_online = snapshot.network_online;
         self.last_checked_epoch = snapshot.last_checked_epoch;
         self.runtimes_rev = self.runtimes_rev.wrapping_add(1);
@@ -115,6 +171,7 @@ impl Agora {
                 self.updates_check_failed = false;
                 self.updates = updates;
                 self.offline_state = offline_state;
+                self.reconcile_offline_notification(false);
                 self.last_checked_epoch = Some(last_checked_epoch);
                 self.updates_rev = self.updates_rev.wrapping_add(1);
             }
@@ -190,10 +247,20 @@ impl Agora {
     }
 
     fn handle_job_finished(&mut self, job_id: u64, outcome: Result<String, BackendError>) {
-        self.jobs.remove(&job_id);
+        let finished_job = self.jobs.remove(&job_id);
         self.jobs_rev = self.jobs_rev.wrapping_add(1);
         match outcome {
-            Ok(text) => self.sender.toast(text),
+            Ok(text) => {
+                self.sender.toast(text.clone());
+                if let Some(job) = finished_job
+                    && let Some(note) = job_finished_notification(&job, &text)
+                {
+                    if job.kind == JobKind::PrepareOffline {
+                        self.offline_prepared_notified = true;
+                    }
+                    self.send_desktop_notification(note);
+                }
+            }
             Err(BackendError::Canceled) => self.sender.toast(tr!("toast-operation-canceled")),
             Err(error) => self.report_error(&error),
         }
@@ -398,4 +465,66 @@ fn carry_over_entry_cache(old: &AppEntry, next: &mut AppEntry) {
             origin.permissions.clone_from(&prev.permissions);
         }
     }
+}
+
+#[derive(Clone)]
+struct BackendEventsKey {
+    id: u64,
+    rx: async_channel::Receiver<BackendEvent>,
+}
+
+impl PartialEq for BackendEventsKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+fn listen_backend_events(key: BackendEventsKey, sender: Sender<Message>) -> meridian_loop::Task {
+    meridian_loop::Task::start(async move {
+        while let Ok(event) = key.rx.recv().await {
+            sender.send(Message::Backend(event));
+        }
+    })
+}
+
+fn job_finished_notification(job: &ActiveJob, summary: &str) -> Option<Notification> {
+    let note = match job.kind {
+        JobKind::Install | JobKind::InstallLocal => Notification::new(
+            format!("job-install-{}", job.target_key),
+            tr!("notification-install-complete-title"),
+        )
+        .body(summary)
+        .icon(APP_ID)
+        .priority(Priority::Normal),
+        JobKind::Remove => Notification::new(
+            format!("job-remove-{}", job.target_key),
+            tr!("notification-remove-complete-title"),
+        )
+        .body(summary)
+        .icon(APP_ID)
+        .priority(Priority::Normal),
+        JobKind::Update | JobKind::UpdateAll => Notification::new(
+            "updates-complete",
+            tr!("notification-update-complete-title"),
+        )
+        .body(summary)
+        .icon(APP_ID)
+        .priority(Priority::Normal)
+        .default_action("show-updates"),
+        JobKind::PrepareOffline => offline_ready_notification(summary.to_owned()),
+        JobKind::RemoveUnused => return None,
+    };
+    Some(note)
+}
+
+fn offline_ready_notification(body: String) -> Notification {
+    Notification::new(
+        "offline-updates-ready",
+        tr!("notification-offline-ready-title"),
+    )
+    .body(body)
+    .icon(APP_ID)
+    .priority(Priority::Normal)
+    .default_action("show-updates")
+    .button(tr!("action-open-updates"), "show-updates")
 }
