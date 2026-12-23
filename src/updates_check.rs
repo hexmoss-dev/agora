@@ -118,27 +118,8 @@ async fn check_and_notify() -> Result<(), UpdateCheckError> {
         }
         NotificationStep::Skip => {}
         NotificationStep::Send => {
-            let security_count = updates.iter().filter(|item| item.is_security()).count();
-            let body = if security_count > 0 {
-                tr!(
-                    "notification-updates-security-body",
-                    count = updates.len() as u64,
-                    security = security_count as u64
-                )
-            } else {
-                tr!("notification-updates-body", count = updates.len() as u64)
-            };
-
             let notifier = Notifier::new(APP_ID, "Agora");
-            let note = Notification::new("updates-available", tr!("notification-updates-title"))
-                .body(body)
-                .priority(if security_count > 0 {
-                    Priority::High
-                } else {
-                    Priority::Normal
-                })
-                .default_action("app.show-updates")
-                .button(tr!("action-open-updates"), "app.show-updates");
+            let note = build_updates_notification(&updates);
             notifier
                 .send(&note)
                 .await
@@ -154,6 +135,30 @@ async fn check_and_notify() -> Result<(), UpdateCheckError> {
         return Err(UpdateCheckError::Check(check_errors.join("; ")));
     }
     Ok(())
+}
+
+fn build_updates_notification(updates: &[PendingUpdate]) -> Notification {
+    let security_count = updates.iter().filter(|item| item.is_security()).count();
+    let body = if security_count > 0 {
+        tr!(
+            "notification-updates-security-body",
+            count = updates.len() as u64,
+            security = security_count as u64
+        )
+    } else {
+        tr!("notification-updates-body", count = updates.len() as u64)
+    };
+
+    Notification::new("updates-available", tr!("notification-updates-title"))
+        .body(body)
+        .icon(APP_ID)
+        .priority(if security_count > 0 {
+            Priority::High
+        } else {
+            Priority::Normal
+        })
+        .default_action("show-updates")
+        .button(tr!("action-open-updates"), "show-updates")
 }
 
 async fn collect_available_updates() -> (Vec<PendingUpdate>, Vec<String>) {
@@ -317,5 +322,21 @@ mod tests {
             decide_notification_step(&prev, &next, true),
             NotificationStep::Send
         );
+    }
+
+    #[test]
+    fn updates_notification_sets_app_icon_and_show_updates_action() {
+        let regular = sample_update("org.a.App", "1.0");
+        let note = build_updates_notification(std::slice::from_ref(&regular));
+        assert_eq!(note.icon.as_deref(), Some(APP_ID));
+        assert_eq!(note.default_action.as_deref(), Some("show-updates"));
+        assert_eq!(note.buttons.len(), 1);
+        assert_eq!(note.buttons[0].action, "show-updates");
+        assert_eq!(note.priority, Priority::Normal);
+
+        let mut security = regular;
+        security.severity = UpdateSeverity::Security;
+        let urgent = build_updates_notification(&[security]);
+        assert_eq!(urgent.priority, Priority::High);
     }
 }
