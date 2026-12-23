@@ -1,7 +1,12 @@
 [Unit]
 Description=Check for software updates (Agora)
-After=network-online.target
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=15min
+StartLimitBurst=3
 
 [Service]
-Type=oneshot
+Type=exec
 ExecStart=@bindir@/agora --check-updates
+Restart=on-failure
+RestartSec=30s

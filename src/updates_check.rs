@@ -21,8 +21,17 @@ use crate::{
 
 #[derive(Debug, Error)]
 enum UpdateCheckError {
+    #[error("update check failed: {0}")]
+    Check(String),
     #[error("notification failed: {0}")]
     Notify(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotificationStep {
+    ClearState,
+    Skip,
+    Send,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,18 +40,25 @@ struct LastNotified {
 }
 
 pub fn run_check_updates() -> ExitCode {
+    run_with_check(check_and_notify())
+}
+
+fn run_with_check<F>(task: F) -> ExitCode
+where
+    F: std::future::Future<Output = Result<(), UpdateCheckError>> + 'static,
+{
     let Ok(mut looping) = meridian_loop::Loop::new() else {
         tracing::error!("cannot initialize loop for update check");
         return ExitCode::FAILURE;
     };
 
-    let done = std::rc::Rc::new(std::cell::Cell::new(false));
-    let finished = std::rc::Rc::clone(&done);
+    let succeeded = std::rc::Rc::new(std::cell::Cell::new(false));
+    let recorded = std::rc::Rc::clone(&succeeded);
     meridian_loop::spawn(async move {
-        if let Err(error) = check_and_notify().await {
-            tracing::warn!("background update check failed: {error}");
+        match task.await {
+            Ok(()) => recorded.set(true),
+            Err(error) => tracing::warn!("background update check failed: {error}"),
         }
-        finished.set(true);
         meridian_loop::quit();
     });
 
@@ -50,10 +66,28 @@ pub fn run_check_updates() -> ExitCode {
         tracing::error!("update check loop failed: {error}");
         return ExitCode::FAILURE;
     }
-    if done.get() {
+    if succeeded.get() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn decide_notification_step(
+    previous: &[String],
+    current: &[String],
+    had_check_error: bool,
+) -> NotificationStep {
+    if current.is_empty() {
+        if had_check_error {
+            NotificationStep::Skip
+        } else {
+            NotificationStep::ClearState
+        }
+    } else if should_notify(previous, current) {
+        NotificationStep::Send
+    } else {
+        NotificationStep::Skip
     }
 }
 
@@ -69,17 +103,77 @@ async fn check_and_notify() -> Result<(), UpdateCheckError> {
         return Ok(());
     }
 
-    let mut updates = if flatpak::is_available() {
-        let (fp_updates, fp_error) = meridian_loop::off_thread(|| flatpak::list_updates(true))
-            .await
-            .unwrap_or_default();
-        if let Some(error) = fp_error {
-            tracing::warn!("background Flatpak update query failed: {error}");
+    let (updates, check_errors) = collect_available_updates().await;
+
+    let state_path = last_notified_path();
+    let previous = read_last_notified(&state_path);
+    let current = fingerprint_updates(&updates);
+
+    match decide_notification_step(&previous.items, &current, !check_errors.is_empty()) {
+        NotificationStep::ClearState => {
+            if let Err(error) = write_last_notified(&state_path, &LastNotified::default()) {
+                tracing::warn!("could not clear last-notified update state: {error}");
+            }
+            return Ok(());
         }
-        fp_updates
-    } else {
-        Vec::new()
-    };
+        NotificationStep::Skip => {}
+        NotificationStep::Send => {
+            let security_count = updates.iter().filter(|item| item.is_security()).count();
+            let body = if security_count > 0 {
+                tr!(
+                    "notification-updates-security-body",
+                    count = updates.len() as u64,
+                    security = security_count as u64
+                )
+            } else {
+                tr!("notification-updates-body", count = updates.len() as u64)
+            };
+
+            let notifier = Notifier::new(APP_ID, "Agora");
+            let note = Notification::new("updates-available", tr!("notification-updates-title"))
+                .body(body)
+                .priority(if security_count > 0 {
+                    Priority::High
+                } else {
+                    Priority::Normal
+                })
+                .default_action("app.show-updates")
+                .button(tr!("action-open-updates"), "app.show-updates");
+            notifier
+                .send(&note)
+                .await
+                .map_err(|err| UpdateCheckError::Notify(err.to_string()))?;
+
+            if let Err(error) = write_last_notified(&state_path, &LastNotified { items: current }) {
+                tracing::warn!("could not persist last-notified update state: {error}");
+            }
+        }
+    }
+
+    if !check_errors.is_empty() {
+        return Err(UpdateCheckError::Check(check_errors.join("; ")));
+    }
+    Ok(())
+}
+
+async fn collect_available_updates() -> (Vec<PendingUpdate>, Vec<String>) {
+    let mut updates = Vec::new();
+    let mut errors = Vec::new();
+
+    if flatpak::is_available() {
+        if let Ok((fp_updates, fp_error)) =
+            meridian_loop::off_thread(|| flatpak::list_updates(true)).await
+        {
+            updates.extend(fp_updates);
+            if let Some(error) = fp_error {
+                tracing::warn!("background Flatpak update query failed: {error}");
+                errors.push(error.to_string());
+            }
+        } else {
+            tracing::warn!("background Flatpak update worker panicked");
+            errors.push("Flatpak update worker panicked".to_owned());
+        }
+    }
 
     if let Ok(pk) = PackageKitClient::connect().await {
         if let Err(error) = pk.refresh_cache(false, true).await {
@@ -87,55 +181,14 @@ async fn check_and_notify() -> Result<(), UpdateCheckError> {
         }
         match pk.list_updates(true).await {
             Ok(native_updates) => updates.extend(native_updates),
-            Err(error) => tracing::warn!("background PackageKit update query failed: {error}"),
+            Err(error) => {
+                tracing::warn!("background PackageKit update query failed: {error}");
+                errors.push(error.to_string());
+            }
         }
     }
 
-    let state_path = last_notified_path();
-    let previous = read_last_notified(&state_path);
-    let current = fingerprint_updates(&updates);
-
-    if current.is_empty() {
-        if let Err(error) = write_last_notified(&state_path, &LastNotified::default()) {
-            tracing::warn!("could not clear last-notified update state: {error}");
-        }
-        return Ok(());
-    }
-
-    if !should_notify(&previous.items, &current) {
-        return Ok(());
-    }
-
-    let security_count = updates.iter().filter(|item| item.is_security()).count();
-    let body = if security_count > 0 {
-        tr!(
-            "notification-updates-security-body",
-            count = updates.len() as u64,
-            security = security_count as u64
-        )
-    } else {
-        tr!("notification-updates-body", count = updates.len() as u64)
-    };
-
-    let notifier = Notifier::new(APP_ID, "Agora");
-    let note = Notification::new("updates-available", tr!("notification-updates-title"))
-        .body(body)
-        .priority(if security_count > 0 {
-            Priority::High
-        } else {
-            Priority::Normal
-        })
-        .default_action("app.show-updates")
-        .button(tr!("action-open-updates"), "app.show-updates");
-    notifier
-        .send(&note)
-        .await
-        .map_err(|err| UpdateCheckError::Notify(err.to_string()))?;
-
-    if let Err(error) = write_last_notified(&state_path, &LastNotified { items: current }) {
-        tracing::warn!("could not persist last-notified update state: {error}");
-    }
-    Ok(())
+    (updates, errors)
 }
 
 pub fn fingerprint_updates(updates: &[PendingUpdate]) -> Vec<String> {
@@ -233,5 +286,36 @@ mod tests {
         )
         .expect("write last notified");
         assert_eq!(read_last_notified(&file).items, first);
+    }
+
+    #[test]
+    fn returns_failure_exit_code_when_check_or_notify_fails() {
+        assert_eq!(
+            run_with_check(async { Err(UpdateCheckError::Notify("bus unavailable".to_owned())) }),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run_with_check(async { Err(UpdateCheckError::Check("remote unreachable".to_owned())) }),
+            ExitCode::FAILURE
+        );
+        assert_eq!(run_with_check(async { Ok(()) }), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn check_failure_with_empty_updates_preserves_last_notified_state() {
+        let prev = vec!["flatpak:user:flathub:app/org.a.App/x86_64/stable=abc".to_owned()];
+        assert_eq!(
+            decide_notification_step(&prev, &[], true),
+            NotificationStep::Skip
+        );
+        assert_eq!(
+            decide_notification_step(&prev, &[], false),
+            NotificationStep::ClearState
+        );
+        let next = vec!["flatpak:user:flathub:app/org.a.App/x86_64/stable=def".to_owned()];
+        assert_eq!(
+            decide_notification_step(&prev, &next, true),
+            NotificationStep::Send
+        );
     }
 }
