@@ -19,3 +19,10 @@ Keywords[ru]=Software;Store;Packages;Flatpak;приложения;пакеты;�
 MimeType=x-scheme-handler/appstream;application/vnd.flatpak.ref;application/vnd.flatpak.repo;application/vnd.flatpak;application/x-rpm;application/vnd.debian.binary-package;
 DBusActivatable=true
 StartupNotify=true
+Actions=show-updates;
+
+[Desktop Action show-updates]
+Name=Open Updates
+Name[uk]=Відкрити оновлення
+Name[ru]=Открыть обновления
+Exec=agora --updates
