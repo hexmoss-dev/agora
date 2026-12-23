@@ -345,6 +345,7 @@ impl PackageKitClient {
                 icon: IconSource::Fallback,
                 old_version: None,
                 new_version: parsed.version,
+                latest_commit: None,
                 download_size: None,
                 severity: map_pk_severity(info),
                 changelog: detail.and_then(|d| d.changelog.clone()),

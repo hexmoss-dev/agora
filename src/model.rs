@@ -440,6 +440,7 @@ pub struct PendingUpdate {
     pub icon: IconSource,
     pub old_version: Option<String>,
     pub new_version: String,
+    pub latest_commit: Option<String>,
     pub download_size: Option<u64>,
     pub severity: UpdateSeverity,
     pub changelog: Option<String>,
