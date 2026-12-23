@@ -676,3 +676,134 @@ fn startup_reconciles_update_timer_with_saved_preferences() {
         "expected startup ReconcileUpdateTimer command"
     );
 }
+
+#[test]
+fn completed_operations_emit_desktop_notifications_and_cancels_do_not() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    assert!(driver.with(|app| app.last_desktop_notification().is_none()));
+
+    driver.press("Blender");
+    driver.press("Install");
+    driver.run_until("blender installed", |d| {
+        d.with(|app| {
+            app.app_by_id(&AppId("org.blender.Blender".to_owned()))
+                .is_some_and(AppEntry::is_installed)
+        })
+    });
+    driver.with(|app| {
+        let note = app
+            .last_desktop_notification()
+            .expect("install notification");
+        assert_eq!(note.title, "Installation Complete");
+        assert_eq!(note.body, "Blender installed");
+        assert_eq!(note.icon.as_deref(), Some(agora::model::APP_ID));
+    });
+
+    driver.send(Message::OpenApp(AppId("org.hexmoss.Caret".to_owned())));
+    driver.press("Uninstall");
+    driver.run_until("uninstall alert opens", |d| {
+        d.with(|app| !matches!(app.modal(), ActiveModal::None))
+    });
+    driver.press("Uninstall");
+    driver.run_until("caret uninstalled", |d| {
+        d.with(|app| {
+            app.app_by_id(&AppId("org.hexmoss.Caret".to_owned()))
+                .is_some_and(|entry| !entry.is_installed())
+        })
+    });
+    driver.with(|app| {
+        let note = app
+            .last_desktop_notification()
+            .expect("uninstall notification");
+        assert_eq!(note.title, "Uninstall Complete");
+        assert_eq!(note.body, "Caret uninstalled");
+        assert_eq!(note.icon.as_deref(), Some(agora::model::APP_ID));
+    });
+
+    driver.shortcut("<Control>3");
+    driver.press("Update All");
+    driver.run_until("offline update prepared", |d| {
+        d.with(|app| matches!(app.offline_state(), OfflineUpdateState::Prepared { .. }))
+    });
+    driver.with(|app| {
+        let note = app
+            .last_desktop_notification()
+            .expect("offline prepared notification");
+        assert_eq!(note.id, "offline-updates-ready");
+        assert_eq!(note.title, "Restart to Install Updates");
+        assert_eq!(note.icon.as_deref(), Some(agora::model::APP_ID));
+        assert_eq!(note.default_action.as_deref(), Some("show-updates"));
+        assert_eq!(note.buttons.len(), 1);
+        assert_eq!(note.buttons[0].action, "show-updates");
+    });
+
+    let (mut live_driver, _live_dir) = start_driver(FakeConfig::default());
+    live_driver.send(Message::SetNativeOfflineUpdates(false));
+    live_driver.shortcut("<Control>3");
+    live_driver.press("Update All");
+    live_driver.run_until("live updates finished", |d| {
+        d.with(|app| app.last_desktop_notification().is_some())
+    });
+    live_driver.with(|app| {
+        let note = app
+            .last_desktop_notification()
+            .expect("update all notification");
+        assert_eq!(note.id, "updates-complete");
+        assert_eq!(note.title, "Software Updated");
+        assert_eq!(note.icon.as_deref(), Some(agora::model::APP_ID));
+        assert_eq!(note.default_action.as_deref(), Some("show-updates"));
+    });
+
+    let cancelable = FakeConfig {
+        hold_jobs_for_cancel_test: true,
+        allow_cancel_held_jobs: true,
+        ..FakeConfig::default()
+    };
+    let (mut cancel_driver, _cancel_dir) = start_driver(cancelable);
+    cancel_driver.press("Blender");
+    cancel_driver.press("Install");
+    cancel_driver.run_until("held job appears", |d| d.with(Agora::has_active_jobs));
+    cancel_driver.press("Cancel");
+    cancel_driver.run_until("job canceled", |d| d.with(|app| !app.has_active_jobs()));
+    assert!(cancel_driver.with(|app| app.last_desktop_notification().is_none()));
+}
+
+#[test]
+fn notification_action_raises_window_and_opens_updates_tab() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    driver.shortcut("<Control>f");
+    assert!(driver.with(Agora::is_search_open));
+
+    driver.send(Message::NotificationAction(
+        meridian_toolkit::notifications::NotificationAction::new(
+            "updates-available",
+            "show-updates",
+        ),
+    ));
+    assert_eq!(driver.raised_count(), 1);
+    assert_eq!(driver.with(Agora::active_tab), RootTab::Updates);
+    assert!(driver.with(|app| !app.is_search_open()));
+
+    let pre_prepared = FakeConfig {
+        offline_state: OfflineUpdateState::Prepared { count: 2 },
+        ..FakeConfig::default()
+    };
+    let (pre_driver, _pre_dir) = start_driver(pre_prepared);
+    assert!(pre_driver.with(|app| app.last_desktop_notification().is_none()));
+
+    driver.send(Message::Backend(BackendEvent::UpdatesRefreshed {
+        updates: Vec::new(),
+        offline_state: OfflineUpdateState::Prepared { count: 3 },
+        last_checked_epoch: 1_765_970_000,
+    }));
+    driver.with(|app| {
+        let note = app
+            .last_desktop_notification()
+            .expect("offline state transition notification");
+        assert_eq!(note.id, "offline-updates-ready");
+        assert_eq!(
+            note.body,
+            "3 system updates are ready to install on restart"
+        );
+    });
+}

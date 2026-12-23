@@ -345,3 +345,7 @@ notification-updates-security-body = { $count ->
        *[other] { $count } updates ready, including { $security } security updates.
     }
 }
+notification-install-complete-title = Installation Complete
+notification-remove-complete-title = Uninstall Complete
+notification-update-complete-title = Software Updated
+notification-offline-ready-title = Restart to Install Updates

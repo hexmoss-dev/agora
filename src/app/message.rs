@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use meridian_toolkit::notifications::NotificationAction;
 use thiserror::Error;
 
 use crate::{
@@ -96,6 +97,7 @@ pub enum LaunchError {
 pub enum Message {
     Backend(BackendEvent),
     PrefsChanged(AgoraPreferences),
+    NotificationAction(NotificationAction),
     SelectTab(usize),
     ToggleSearch,
     EscapeSearch,

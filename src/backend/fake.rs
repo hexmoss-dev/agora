@@ -436,11 +436,33 @@ impl FakeState {
                 count: native_count,
             };
         }
-        let message = if native_count > 0 {
-            "System updates ready to install on restart".to_owned()
+        let (kind, target_key, title, message) = if native_count > 0 {
+            (
+                JobKind::PrepareOffline,
+                "system-updates",
+                "System Updates",
+                "System updates ready to install on restart".to_owned(),
+            )
         } else {
-            "All software updated".to_owned()
+            (
+                JobKind::UpdateAll,
+                "flatpak-updates-user",
+                "Update All",
+                "All software updated".to_owned(),
+            )
         };
+        let _ = tx
+            .send(BackendEvent::JobUpdated(ActiveJob {
+                id: job_id,
+                target_key: target_key.to_owned(),
+                title: title.to_owned(),
+                kind,
+                phase: JobPhase::Applying,
+                progress: Some(0.9),
+                status_text: title.to_owned(),
+                allow_cancel: false,
+            }))
+            .await;
         let _ = tx
             .send(BackendEvent::JobFinished {
                 job_id,
@@ -478,11 +500,26 @@ impl FakeState {
         } else {
             self.updates.retain(PendingUpdate::is_app_update);
         }
-        let summary = if native_offline && native_count > 0 {
-            "System updates ready to install on restart".to_owned()
+        let (kind, summary) = if native_offline && native_count > 0 {
+            (
+                JobKind::PrepareOffline,
+                "System updates ready to install on restart".to_owned(),
+            )
         } else {
-            "System updates installed".to_owned()
+            (JobKind::UpdateAll, "System updates installed".to_owned())
         };
+        let _ = tx
+            .send(BackendEvent::JobUpdated(ActiveJob {
+                id: job_id,
+                target_key: "system-updates".to_owned(),
+                title: "System Updates".to_owned(),
+                kind,
+                phase: JobPhase::Applying,
+                progress: Some(0.9),
+                status_text: "System Updates".to_owned(),
+                allow_cancel: false,
+            }))
+            .await;
         let _ = tx
             .send(BackendEvent::JobFinished {
                 job_id,
@@ -565,6 +602,18 @@ impl FakeState {
         tx: &async_channel::Sender<BackendEvent>,
     ) {
         let job_id = self.alloc_job_id();
+        let _ = tx
+            .send(BackendEvent::JobUpdated(ActiveJob {
+                id: job_id,
+                target_key: format!("local:{}", info.path.display()),
+                title: info.name.clone(),
+                kind: JobKind::InstallLocal,
+                phase: JobPhase::Applying,
+                progress: Some(0.9),
+                status_text: format!("Installing {}", info.name),
+                allow_cancel: false,
+            }))
+            .await;
         let _ = tx
             .send(BackendEvent::JobFinished {
                 job_id,
