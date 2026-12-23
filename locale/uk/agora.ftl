@@ -1,3 +1,4 @@
+app-title = Програми
 about-summary = Перегляд, встановлення й оновлення програм і системних пакунків
 translator-credits = sachesi
 

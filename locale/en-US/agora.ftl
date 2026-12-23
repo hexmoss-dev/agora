@@ -1,3 +1,4 @@
+app-title = Software
 about-summary = Browse, install, and update applications and system packages
 translator-credits = translator-credits
 
