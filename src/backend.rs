@@ -96,6 +96,9 @@ pub enum BackendCommand {
     SyncUpdateTimer {
         prefs: AgoraPreferences,
     },
+    ReconcileUpdateTimer {
+        prefs: AgoraPreferences,
+    },
 }
 
 #[derive(Debug, Clone)]

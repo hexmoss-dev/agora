@@ -226,6 +226,11 @@ impl LiveCoordinator {
                     power::sync_update_timer(&prefs).await;
                 });
             }
+            BackendCommand::ReconcileUpdateTimer { prefs } => {
+                meridian_loop::spawn(async move {
+                    power::reconcile_update_timer(&prefs).await;
+                });
+            }
         }
     }
 

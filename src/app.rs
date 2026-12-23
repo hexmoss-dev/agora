@@ -79,6 +79,9 @@ impl Agora {
     ) -> Self {
         let prefs: AgoraPreferences = settings.get();
         backend.send(BackendCommand::LoadInitial);
+        backend.send(BackendCommand::ReconcileUpdateTimer {
+            prefs: prefs.clone(),
+        });
         Self {
             sender,
             display,

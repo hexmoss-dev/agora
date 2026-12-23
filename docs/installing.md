@@ -32,7 +32,7 @@ English strings are compiled into the binary; other languages are loaded at runt
     just prefix=$HOME/.local build install
     DESTDIR=/tmp/stage just install
 
-`install` copies what `just build` produced; it never builds. The default prefix is `/usr/local` (overridable via `PREFIX` or `prefix=`). It puts `agora` in `bin`, the desktop entry, AppStream metainfo, icons, D-Bus service file, and translations under `share`, and the background update check units under `lib/systemd/user`, then refreshes the desktop and icon caches. With `DESTDIR` set, cache refreshes are skipped for the package manager.
+`install` copies what `just build` produced; it never builds. The default prefix is `/usr/local` (overridable via `PREFIX` or `prefix=`). It puts `agora` in `bin`, and the desktop entry, AppStream metainfo, icons, D-Bus service file, background update check units (`share/systemd/user`), and translations under `share`, then refreshes the desktop and icon caches and enables the user update timer on non-root installs. With `DESTDIR` set, cache refreshes and timer activation are skipped for the package manager.
 
 ## Remove
 

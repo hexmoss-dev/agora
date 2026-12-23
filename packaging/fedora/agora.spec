@@ -98,6 +98,8 @@ render_template data/systemd/agora-updates.service \
   %{buildroot}%{_userunitdir}/agora-updates.service
 install -Dpm 0644 data/systemd/agora-updates.timer \
   %{buildroot}%{_userunitdir}/agora-updates.timer
+install -Dpm 0644 packaging/fedora/90-agora.preset \
+  %{buildroot}%{_userpresetdir}/90-agora.preset
 
 # English strings are compiled in; tag runtime Fluent catalogs with %%lang.
 : > %{name}.lang
@@ -138,6 +140,7 @@ test -x %{buildroot}%{_bindir}/agora
 %{_datadir}/dbus-1/services/%{app_id}.service
 %{_userunitdir}/agora-updates.service
 %{_userunitdir}/agora-updates.timer
+%{_userpresetdir}/90-agora.preset
 
 %changelog
 * Tue Dec 22 2026 sachesi <xsachesi@pm.me> - 0.1.0-1

@@ -653,3 +653,26 @@ fn selecting_tab_closes_active_search_and_checking_empty_updates_shows_loading()
     assert!(driver.shows("Checking for updates…"));
     assert!(!driver.shows("Updates Available"));
 }
+
+#[test]
+fn startup_reconciles_update_timer_with_saved_preferences() {
+    let dir = tempfile::tempdir().expect("temp settings dir");
+    let settings = Settings::in_folder(dir.path());
+    let (cmd_tx, cmd_rx) = async_channel::unbounded();
+    let (_evt_tx, evt_rx) = async_channel::unbounded();
+    let backend = agora::backend::BackendHandle::new(cmd_tx, evt_rx);
+    let _driver = AppDriver::with_size(1040.0, 720.0, move |sender| {
+        Agora::new(sender, None, backend, settings)
+    });
+
+    let mut commands = Vec::new();
+    while let Ok(command) = cmd_rx.try_recv() {
+        commands.push(command);
+    }
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, agora::backend::BackendCommand::ReconcileUpdateTimer { prefs } if prefs.auto_check_updates)),
+        "expected startup ReconcileUpdateTimer command"
+    );
+}
