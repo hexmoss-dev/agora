@@ -53,7 +53,7 @@ fn main() -> ExitCode {
         .translators(translators);
 
     Program::new(APP_ID)
-        .name("Agora")
+        .name(tr!("app-title"))
         .size(1040, 720)
         .min_size(360, 520)
         .about(about)

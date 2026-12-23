@@ -1,7 +1,7 @@
 [Desktop Entry]
-Name=Agora
-Name[uk]=Agora
-Name[ru]=Agora
+Name=Software
+Name[uk]=Програми
+Name[ru]=Приложения
 GenericName=Software Manager
 GenericName[uk]=Менеджер програм
 GenericName[ru]=Менеджер программ
@@ -13,9 +13,9 @@ Icon=org.hexmoss.Agora
 Terminal=false
 Type=Application
 Categories=Settings;PackageManager;
-Keywords=Software;Store;Packages;Flatpak;Apps;Updates;Install;
-Keywords[uk]=Software;Store;Packages;Flatpak;програми;пакунки;оновлення;встановлення;
-Keywords[ru]=Software;Store;Packages;Flatpak;приложения;пакеты;обновления;установка;
+Keywords=Agora;Software;Store;Packages;Flatpak;Apps;Updates;Install;
+Keywords[uk]=Agora;Software;Store;Packages;Flatpak;програми;пакунки;оновлення;встановлення;
+Keywords[ru]=Agora;Software;Store;Packages;Flatpak;приложения;пакеты;обновления;установка;
 MimeType=x-scheme-handler/appstream;application/vnd.flatpak.ref;application/vnd.flatpak.repo;application/vnd.flatpak;application/x-rpm;application/vnd.debian.binary-package;
 DBusActivatable=true
 StartupNotify=true
