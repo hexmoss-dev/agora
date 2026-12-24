@@ -83,6 +83,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.1" date="2026-12-24">
+      <description>
+        <p>Desktop notifications display the localized Software application title across locales, narrow views read bottom scroll clearance directly from the toolkit, and Software builds against meridian-toolkit 0.8.2.</p>
+        <p xml:lang="uk">Сповіщення стільниці показують локалізовану назву «Програми» відповідно до мови системи, вузькі подання отримують нижній відступ прокручування безпосередньо з інструментарію, а Центр програм збирається з meridian-toolkit 0.8.2.</p>
+        <p xml:lang="ru">Уведомления рабочего стола отображают локализованное название «Приложения» в соответствии с языком системы, узкие представления читают нижний отступ прокрутки напрямую из инструментария, а Центр приложений собирается с meridian-toolkit 0.8.2.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-24">
       <description>
         <p>Software sends desktop notifications when operations finish, fingerprints Flatpak update checks by latest commit, enables the update timer on install and startup, switches to org.hexmoss.Agora with the localized Software name, and builds against meridian-toolkit 0.8.1.</p>
