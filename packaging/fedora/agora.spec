@@ -4,7 +4,7 @@
 
 Name:           agora
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Browse, install, and update software
 
@@ -143,6 +143,11 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
+- Display the localized application title on desktop notifications
+- Read narrow root bottom scroll clearance from meridian-toolkit
+- Build against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.8.2
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.2.0-1
 - Send desktop notifications on completed operations, fingerprint Flatpak update checks by commit, and enable the update timer on install and startup
 - Switch application ID to org.hexmoss.Agora and show the localized Software name
