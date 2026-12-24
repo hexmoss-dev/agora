@@ -4,7 +4,7 @@
 
 Name:           agora
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Browse, install, and update software
 
@@ -143,6 +143,9 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.2.2-1
+- Build against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.8.3
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
 - Display the localized application title on desktop notifications
 - Read narrow root bottom scroll clearance from meridian-toolkit
