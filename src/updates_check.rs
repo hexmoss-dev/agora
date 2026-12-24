@@ -118,7 +118,7 @@ async fn check_and_notify() -> Result<(), UpdateCheckError> {
         }
         NotificationStep::Skip => {}
         NotificationStep::Send => {
-            let notifier = Notifier::new(APP_ID, "Agora");
+            let notifier = Notifier::new(APP_ID, tr!("app-title"));
             let note = build_updates_notification(&updates);
             notifier
                 .send(&note)
