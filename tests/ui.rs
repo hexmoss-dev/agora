@@ -807,3 +807,19 @@ fn notification_action_raises_window_and_opens_updates_tab() {
         );
     });
 }
+
+#[test]
+fn narrow_root_view_uses_toolkit_bottom_clearance_with_bottom_switcher() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    driver.resize(420.0, 640.0);
+    assert!(
+        driver.drawn_background_of_key("bottom-switcher").is_some(),
+        "narrow root page must mount the floating bottom switcher"
+    );
+    assert!(driver.shows("Blender"));
+    driver.resize(1000.0, 720.0);
+    assert!(
+        driver.drawn_background_of_key("bottom-switcher").is_none(),
+        "wide root page must return the switcher to the top toolbar"
+    );
+}
