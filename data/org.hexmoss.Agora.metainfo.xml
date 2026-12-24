@@ -83,6 +83,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.0" date="2026-12-24">
+      <description>
+        <p>Software sends desktop notifications when operations finish, fingerprints Flatpak update checks by latest commit, enables the update timer on install and startup, switches to org.hexmoss.Agora with the localized Software name, and builds against meridian-toolkit 0.8.1.</p>
+        <p xml:lang="uk">Центр програм надсилає сповіщення після завершення операцій, перевіряє оновлення Flatpak за останнім комітом, вмикає таймер оновлень під час встановлення й запуску, переходить на org.hexmoss.Agora з локалізованою назвою «Програми» і збирається з meridian-toolkit 0.8.1.</p>
+        <p xml:lang="ru">Центр приложений отправляет уведомления после завершения операций, проверяет обновления Flatpak по последнему коммиту, включает таймер обновлений при установке и запуске, переходит на org.hexmoss.Agora с локализованным названием «Приложения» и собирается с meridian-toolkit 0.8.1.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-22">
       <description>
         <p>Initial release of Agora for the Meridian desktop with Flatpak and PackageKit support, AppStream catalog browsing, permissions inspection, offline system updates, and background update checks.</p>
