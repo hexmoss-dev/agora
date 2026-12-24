@@ -90,7 +90,9 @@ impl Agora {
         backend.send(BackendCommand::ReconcileUpdateTimer {
             prefs: prefs.clone(),
         });
-        let notifier = display.is_some().then(|| Notifier::new(APP_ID, "Agora"));
+        let notifier = display
+            .is_some()
+            .then(|| Notifier::new(APP_ID, tr!("app-title")));
         Self {
             sender,
             display,
