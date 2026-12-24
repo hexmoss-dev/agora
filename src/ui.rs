@@ -146,13 +146,8 @@ fn build_root_body(app: &Agora, cx: &Context, searching: bool) -> View<Message> 
             RootTab::Updates => RootPane::Updates,
         }
     };
-    let corner_scale = cx.style().corner_scale;
-    let top_inset = meridian_toolkit::toolbar_height(corner_scale);
-    let bottom_inset = if cx.narrow() {
-        narrow_bottom_clearance(corner_scale)
-    } else {
-        0.0
-    };
+    let top_inset = meridian_toolkit::toolbar_height(cx.style().corner_scale);
+    let bottom_inset = cx.bottom_clearance();
     let pinned = build_pinned_bars(app).map(|bars| {
         bars.margin(Insets {
             top: top_inset,
@@ -369,35 +364,4 @@ fn build_uninstall_alert(
             Message::ConfirmRemove,
         )
         .into()
-}
-
-const WINDOW_INSET: f32 = 5.0;
-const BOTTOM_BAR_INSET: f32 = 12.0;
-
-fn narrow_bottom_clearance(corner_scale: f32) -> f32 {
-    let top_inset = meridian_toolkit::toolbar_height(corner_scale);
-    let window_inset = (WINDOW_INSET * corner_scale.max(0.5)).round();
-    top_inset + 2.0 * (BOTTOM_BAR_INSET - window_inset).max(0.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::narrow_bottom_clearance;
-
-    #[test]
-    fn narrow_bottom_clearance_tracks_corner_scale() {
-        let default_clearance = narrow_bottom_clearance(1.0);
-        let default_toolbar = meridian_toolkit::toolbar_height(1.0);
-        assert!(
-            (default_clearance - (default_toolbar + 14.0)).abs() < f32::EPSILON,
-            "default clearance {default_clearance} should exceed toolbar {default_toolbar} by 14 px"
-        );
-
-        let large_clearance = narrow_bottom_clearance(3.0);
-        let large_toolbar = meridian_toolkit::toolbar_height(3.0);
-        assert!(
-            (large_clearance - large_toolbar).abs() < f32::EPSILON,
-            "large corner scale clearance {large_clearance} should match toolbar {large_toolbar}"
-        );
-    }
 }
