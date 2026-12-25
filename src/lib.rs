@@ -6,5 +6,6 @@ pub mod i18n;
 pub mod markup;
 pub mod model;
 pub mod settings;
+pub(crate) mod state_file;
 pub mod ui;
 pub mod updates_check;

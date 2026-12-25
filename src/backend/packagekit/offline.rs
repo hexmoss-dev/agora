@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{BackendError, OfflineUpdateState},
-    tr,
+    state_file, tr,
 };
 
 use super::{PK_OFFLINE_IFACE, PK_PATH, PK_SERVICE, PackageKitClient, map_dbus_error};
@@ -179,8 +179,7 @@ fn offline_ack_path() -> PathBuf {
 }
 
 pub(super) fn read_offline_ack(path: &Path) -> OfflineAckState {
-    fs::read_to_string(path)
-        .ok()
+    state_file::read_optional_text(path)
         .and_then(|text| toml::from_str(&text).ok())
         .unwrap_or_default()
 }

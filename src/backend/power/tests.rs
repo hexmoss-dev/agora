@@ -86,3 +86,28 @@ fn startup_timer_reconcile_enables_fresh_install_and_respects_manual_disable_or_
         TimerReconcileAction::None
     );
 }
+
+#[test]
+fn timer_override_read_reads_valid_dropin_and_rejects_fifo_or_oversized() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dropin = dir.path().join("override.conf");
+    let prefs = AgoraPreferences::default();
+    write_timer_override(dir.path(), &dropin, &prefs).expect("write timer override");
+    assert_eq!(
+        read_timer_override(&dropin),
+        Some(render_timer_override(&prefs))
+    );
+
+    let from_fifo =
+        crate::state_file::tests::run_on_fifo("override.fifo", |path| read_timer_override(&path));
+    assert!(from_fifo.is_none());
+
+    let oversized = dir.path().join("oversized.conf");
+    let limit = usize::try_from(crate::state_file::MAX_SYS_READ_BYTES).expect("64 KiB fits");
+    let content = format!("{}# {}\n", render_timer_override(&prefs), "x".repeat(limit));
+    fs::write(&oversized, content).expect("write oversized override");
+    assert!(
+        read_timer_override(&oversized).is_none(),
+        "oversized timer override must be ignored"
+    );
+}

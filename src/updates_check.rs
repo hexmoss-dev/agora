@@ -16,7 +16,7 @@ use crate::{
     backend::{flatpak, packagekit::PackageKitClient, power},
     model::{APP_ID, PendingUpdate},
     settings::AgoraPreferences,
-    tr,
+    state_file, tr,
 };
 
 #[derive(Debug, Error)]
@@ -224,8 +224,7 @@ fn last_notified_path() -> PathBuf {
 }
 
 fn read_last_notified(path: &Path) -> LastNotified {
-    fs::read_to_string(path)
-        .ok()
+    state_file::read_optional_text(path)
         .and_then(|text| toml::from_str(&text).ok())
         .unwrap_or_default()
 }

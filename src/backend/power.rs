@@ -4,7 +4,7 @@ use futures_util::StreamExt;
 use meridian_loop::bus::{self, Properties};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-use crate::{model::BackendError, settings::AgoraPreferences};
+use crate::{model::BackendError, settings::AgoraPreferences, state_file};
 
 const LOGIND_SERVICE: &str = "org.freedesktop.login1";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
@@ -128,11 +128,10 @@ pub async fn reconcile_update_timer(prefs: &AgoraPreferences) {
     let active_state = query_timer_active_state(&session).await;
     let (dir, dropin) = timer_override_paths();
     let dropin_read = dropin.clone();
-    let existing_override =
-        meridian_loop::off_thread(move || fs::read_to_string(&dropin_read).ok())
-            .await
-            .ok()
-            .flatten();
+    let existing_override = meridian_loop::off_thread(move || read_timer_override(&dropin_read))
+        .await
+        .ok()
+        .flatten();
 
     match plan_startup_timer_reconcile(
         prefs,
@@ -352,6 +351,10 @@ pub fn write_timer_override(
     tmp.as_file().sync_all()?;
     tmp.persist(dropin).map_err(|err| err.error)?;
     Ok(())
+}
+
+fn read_timer_override(path: &std::path::Path) -> Option<String> {
+    state_file::read_optional_text(path)
 }
 
 async fn read_u32_prop(

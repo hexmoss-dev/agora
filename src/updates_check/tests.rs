@@ -124,3 +124,22 @@ fn flatpak_new_commit_on_same_branch_changes_fingerprint_and_renotifies() {
         vec!["flatpak:user:flathub:app/org.mozilla.firefox/x86_64/stable=stable"]
     );
 }
+
+#[test]
+fn read_last_notified_rejects_fifo_and_oversized_files() {
+    let from_fifo = crate::state_file::tests::run_on_fifo("last-notified.fifo", |path| {
+        read_last_notified(&path)
+    });
+    assert_eq!(from_fifo, LastNotified::default());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let oversized = dir.path().join("last-notified.toml");
+    let limit = usize::try_from(crate::state_file::MAX_SYS_READ_BYTES).expect("64 KiB fits");
+    let content = format!("items = [\"app=1.0\"]\n# {}\n", "x".repeat(limit));
+    fs::write(&oversized, content).expect("write oversized last-notified");
+    assert_eq!(
+        read_last_notified(&oversized),
+        LastNotified::default(),
+        "oversized last-notified state must be ignored"
+    );
+}

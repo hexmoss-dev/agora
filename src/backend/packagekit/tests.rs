@@ -95,3 +95,25 @@ fn persists_offline_result_acknowledgment() {
     write_offline_ack(&path, &ack).expect("write ack");
     assert_eq!(read_offline_ack(&path), ack);
 }
+
+#[test]
+fn read_offline_ack_rejects_fifo_and_oversized_files() {
+    let from_fifo = crate::state_file::tests::run_on_fifo("offline-result.fifo", |path| {
+        read_offline_ack(&path)
+    });
+    assert_eq!(from_fifo, OfflineAckState::default());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let oversized = dir.path().join("offline-result.toml");
+    let limit = usize::try_from(crate::state_file::MAX_SYS_READ_BYTES).expect("64 KiB fits");
+    let content = format!(
+        "acknowledged = \"Success=true;\"\n# {}\n",
+        "x".repeat(limit)
+    );
+    std::fs::write(&oversized, content).expect("write oversized ack");
+    assert_eq!(
+        read_offline_ack(&oversized),
+        OfflineAckState::default(),
+        "oversized offline ack must be ignored"
+    );
+}
