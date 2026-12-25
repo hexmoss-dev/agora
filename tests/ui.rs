@@ -229,7 +229,9 @@ fn installed_tab_shows_unused_runtime_cleanup_and_preferences_persist() {
     assert!(driver.shows("Firefox"));
     assert!(driver.shows("Runtimes and Add-ons"));
 
-    driver.send(Message::RemoveUnusedRuntimes);
+    driver.send(Message::RequestRemoveUnusedRuntimes);
+    assert!(driver.shows("Remove 1 Unused Runtime?"));
+    driver.send(Message::ConfirmRemoveUnusedRuntimes);
     driver.run_until("unused runtimes removed", |d| {
         d.with(|app| !app.has_unused_runtimes())
     });
@@ -822,4 +824,54 @@ fn narrow_root_view_uses_toolkit_bottom_clearance_with_bottom_switcher() {
         driver.drawn_background_of_key("bottom-switcher").is_none(),
         "wide root page must return the switcher to the top toolbar"
     );
+}
+
+#[test]
+fn remove_unused_runtimes_requires_confirmation_and_escape_cancels() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    driver.shortcut("<Control>2");
+    assert!(driver.with(Agora::has_unused_runtimes));
+
+    driver.press("Runtimes and Add-ons");
+    assert!(driver.shows("Remove Unused"));
+
+    driver.press("Remove Unused");
+    assert!(
+        driver.with(|app| !matches!(app.modal(), ActiveModal::None)),
+        "expected confirmation modal before removing unused runtimes"
+    );
+    assert!(driver.shows("Remove 1 Unused Runtime?"));
+    let expected_size = agora::format::format_bytes(510_000_000);
+    assert!(
+        driver
+            .texts()
+            .iter()
+            .any(|text| text.contains(&expected_size)),
+        "expected reclaimable size {expected_size} in alert body: {:?}",
+        driver.texts()
+    );
+    assert!(driver.shows("Cancel"));
+    assert!(driver.shows("Remove"));
+    assert!(
+        driver.with(Agora::has_unused_runtimes),
+        "unused runtimes must remain until confirmed"
+    );
+
+    driver.shortcut("Escape");
+    assert!(driver.with(|app| matches!(app.modal(), ActiveModal::None)));
+    assert!(driver.with(Agora::has_unused_runtimes));
+
+    driver.press("Remove Unused");
+    assert!(driver.shows("Remove 1 Unused Runtime?"));
+    driver.press("Cancel");
+    assert!(driver.with(|app| matches!(app.modal(), ActiveModal::None)));
+    assert!(driver.with(Agora::has_unused_runtimes));
+
+    driver.press("Remove Unused");
+    assert!(driver.shows("Remove 1 Unused Runtime?"));
+    driver.press("Remove");
+    driver.run_until("unused runtimes removed", |d| {
+        d.with(|app| !app.has_unused_runtimes())
+    });
+    assert!(driver.with(|app| matches!(app.modal(), ActiveModal::None)));
 }

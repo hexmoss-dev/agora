@@ -420,6 +420,17 @@ pub struct RuntimeEntry {
     pub unused: bool,
 }
 
+impl RuntimeEntry {
+    pub fn unused_summary(runtimes: &[Self]) -> (usize, u64) {
+        runtimes
+            .iter()
+            .filter(|rt| rt.unused)
+            .fold((0, 0), |(count, bytes), rt| {
+                (count + 1, bytes.saturating_add(rt.installed_size))
+            })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum UpdateSeverity {
     #[default]

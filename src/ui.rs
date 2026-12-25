@@ -316,6 +316,21 @@ fn build_modal(app: &Agora) -> Option<View<Message>> {
                 )
                 .into(),
         ),
+        ActiveModal::ConfirmRemoveUnused { count, bytes } => Some(
+            alert(tr!("alert-remove-unused-title", count = *count as u64))
+                .body(tr!(
+                    "alert-remove-unused-body",
+                    count = *count as u64,
+                    size = crate::format::format_bytes(*bytes)
+                ))
+                .answer(tr!("action-cancel"), Answer::Plain, Message::CloseModal)
+                .answer(
+                    tr!("action-remove"),
+                    Answer::Destructive,
+                    Message::ConfirmRemoveUnusedRuntimes,
+                )
+                .into(),
+        ),
         ActiveModal::Lightbox { app_id, index } => details::lightbox_view(app, app_id, *index),
     }
 }
