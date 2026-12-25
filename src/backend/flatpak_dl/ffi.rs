@@ -239,8 +239,9 @@ pub struct FlatpakApi {
         unsafe extern "C" fn(*mut FlatpakTransactionProgress) -> c_int,
 }
 
-// Function pointers loaded once into a process-lifetime OnceLock are immutable and thread-safe.
+// SAFETY: Function pointers loaded once into a process-lifetime OnceLock are immutable and safe to send across threads.
 unsafe impl Send for FlatpakApi {}
+// SAFETY: Function pointers loaded once into a process-lifetime OnceLock are immutable and safe to share across threads.
 unsafe impl Sync for FlatpakApi {}
 
 static API: OnceLock<Result<FlatpakApi, FlatpakLoadError>> = OnceLock::new();
@@ -251,6 +252,7 @@ pub fn api() -> Result<&'static FlatpakApi, &'static FlatpakLoadError> {
 }
 
 fn load_symbol<T: Copy>(lib: &libloading::Library, name: &[u8]) -> Result<T, FlatpakLoadError> {
+    // SAFETY: Each requested symbol name and function pointer signature matches the libflatpak.so.0 C ABI.
     unsafe { lib.get::<T>(name) }
         .map(|sym| *sym)
         .map_err(|err| FlatpakLoadError::MissingSymbol(err.to_string()))
@@ -262,6 +264,7 @@ impl FlatpakApi {
         reason = "flat symbol resolution table for libflatpak.so.0"
     )]
     pub fn load_named(soname: &str) -> Result<Self, FlatpakLoadError> {
+        // SAFETY: Loading libflatpak by soname invokes only standard dynamic library initialization.
         let library = unsafe { libloading::Library::new(soname) }
             .map_err(|_| FlatpakLoadError::LibraryMissing(soname.to_owned()))?;
         Ok(Self {
@@ -403,21 +406,26 @@ impl FlatpakApi {
     }
 
     pub fn error_quark(&self) -> glib::Quark {
-        let raw = unsafe { (self.error_quark)() };
-        unsafe { glib::Quark::from_glib(raw) }
+        // SAFETY: flatpak_error_quark takes no arguments and returns a valid GLib quark.
+        unsafe { glib::Quark::from_glib((self.error_quark)()) }
     }
 
     pub fn inspect_bundle(&self, path: &Path) -> Result<BundleRefInfo, glib::Error> {
         let file = gio::File::for_path(path);
         let mut err = ptr::null_mut();
+        // SAFETY: file stays alive for this call and err is a valid out-pointer.
         let raw = unsafe { (self.bundle_ref_new)(file.to_glib_none().0, &raw mut err) };
         let bundle = OwnedGObject(take_gobject_result(raw, err)?);
         let base = bundle.as_ptr().cast::<FlatpakRef>();
-        Ok(BundleRefInfo {
-            name: unsafe { peek_gstring((self.ref_get_name)(base)) },
-            branch: unsafe { peek_gstring((self.ref_get_branch)(base)) },
-            origin: unsafe { take_gstring((self.bundle_ref_get_origin)(bundle.as_ptr())) },
-        })
+        // SAFETY: bundle holds a valid FlatpakBundleRef (a FlatpakRef subtype) for the duration of these getters.
+        let info = unsafe {
+            BundleRefInfo {
+                name: peek_gstring((self.ref_get_name)(base)),
+                branch: peek_gstring((self.ref_get_branch)(base)),
+                origin: take_gstring((self.bundle_ref_get_origin)(bundle.as_ptr())),
+            }
+        };
+        Ok(info)
     }
 }
 
@@ -431,6 +439,7 @@ impl<T> OwnedGObject<T> {
 
 impl<T> Drop for OwnedGObject<T> {
     fn drop(&mut self) {
+        // SAFETY: OwnedGObject holds a valid owning reference to a GObject subtype.
         unsafe { g_object_unref(self.0.as_ptr().cast::<GObject>()) };
     }
 }
@@ -443,6 +452,7 @@ impl OwnedPtrArray {
     }
 
     pub(super) fn as_slice(&self) -> &[gpointer] {
+        // SAFETY: OwnedPtrArray owns a valid GPtrArray whose pdata contains arr.len pointers.
         unsafe {
             let arr = self.0.as_ref();
             if arr.pdata.is_null() || arr.len == 0 {
@@ -456,6 +466,7 @@ impl OwnedPtrArray {
 
 impl Drop for OwnedPtrArray {
     fn drop(&mut self) {
+        // SAFETY: OwnedPtrArray holds a valid owning reference to a GPtrArray.
         unsafe { glib::ffi::g_ptr_array_unref(self.0.as_ptr()) };
     }
 }
@@ -478,6 +489,7 @@ pub(super) fn take_gobject_result<T>(
     err: *mut GError,
 ) -> Result<NonNull<T>, glib::Error> {
     if !err.is_null() {
+        // SAFETY: err is a non-null GError transferred by the failing libflatpak C call.
         return Err(unsafe { glib::Error::from_glib_full(err) });
     }
     NonNull::new(ptr).ok_or_else(|| glib::Error::new(gio::IOErrorEnum::Failed, "null return"))
@@ -488,6 +500,7 @@ pub(super) fn take_ptr_array(
     err: *mut GError,
 ) -> Result<OwnedPtrArray, glib::Error> {
     if !err.is_null() {
+        // SAFETY: err is a non-null GError transferred by the failing libflatpak C call.
         return Err(unsafe { glib::Error::from_glib_full(err) });
     }
     OwnedPtrArray::from_raw(ptr)
@@ -496,6 +509,7 @@ pub(super) fn take_ptr_array(
 
 pub(super) fn check_gboolean(ok: gboolean, err: *mut GError) -> Result<(), glib::Error> {
     if !err.is_null() {
+        // SAFETY: err is a non-null GError transferred by the failing libflatpak C call.
         return Err(unsafe { glib::Error::from_glib_full(err) });
     }
     if ok == GFALSE {
@@ -511,21 +525,23 @@ pub(super) unsafe fn peek_gstring(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    Some(
-        unsafe { CStr::from_ptr(ptr) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+    // SAFETY: Caller guarantees non-null ptr points to a valid NUL-terminated C string.
+    let text = unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
+    Some(text)
 }
 
 pub(super) unsafe fn take_gstring(ptr: *mut c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    let text = unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned();
-    unsafe { glib::ffi::g_free(ptr.cast::<c_void>()) };
+    // SAFETY: Caller guarantees non-null ptr is an owned GLib-allocated NUL-terminated C string.
+    let text = unsafe {
+        let text = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        glib::ffi::g_free(ptr.cast::<c_void>());
+        text
+    };
     Some(text)
 }
 
@@ -533,6 +549,7 @@ pub(super) unsafe fn read_borrowed_gbytes_utf8(ptr: *mut GBytes) -> Option<Strin
     if ptr.is_null() {
         return None;
     }
+    // SAFETY: Caller guarantees non-null ptr points to a valid borrowed GBytes.
     let bytes = unsafe { glib::Bytes::from_glib_none(ptr) };
     String::from_utf8(bytes.to_vec()).ok()
 }
