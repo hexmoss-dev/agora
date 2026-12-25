@@ -1,12 +1,29 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
+use thiserror::Error;
+
 use crate::{
     backend::{BackendEvent, flatpak},
-    catalog::media::{MAX_ICON_BYTES, MAX_SCREENSHOT_BYTES, MediaCache},
+    catalog::media::{MAX_ICON_BYTES, MAX_SCREENSHOT_BYTES, MediaCache, MediaError},
     model::{AppEntry, AppId, IconSource, OriginKey},
 };
 
 use super::LiveCoordinator;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Error)]
+enum MediaFetchError {
+    #[error("no media URLs")]
+    Empty,
+    #[error("{url}: {source}")]
+    Fetch {
+        url: String,
+        #[source]
+        source: MediaError,
+    },
+}
 
 const MAX_CONCURRENT_MEDIA_DOWNLOADS: usize = 4;
 const MAX_QUEUED_MEDIA_DOWNLOADS: usize = 64;
@@ -275,12 +292,17 @@ fn fetch_first_media(
     cache: &MediaCache,
     candidates: &[(String, bool)],
     max_bytes: u64,
-) -> Result<(PathBuf, bool), String> {
-    let mut last_error = String::from("no media URLs");
+) -> Result<(PathBuf, bool), MediaFetchError> {
+    let mut last_error = MediaFetchError::Empty;
     for (url, used_full) in candidates {
         match cache.fetch(url, max_bytes) {
             Ok(path) => return Ok((path, *used_full)),
-            Err(error) => last_error = format!("{url}: {error}"),
+            Err(source) => {
+                last_error = MediaFetchError::Fetch {
+                    url: url.clone(),
+                    source,
+                };
+            }
         }
     }
     Err(last_error)

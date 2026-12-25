@@ -41,6 +41,7 @@ impl Transaction {
         cancellable: Option<&gio::Cancellable>,
     ) -> Result<Self, glib::Error> {
         let mut err = ptr::null_mut();
+        // SAFETY: inst.raw is a valid FlatpakInstallation; cancellable_ptr borrows cancellable for this call.
         let raw = unsafe {
             (inst.api.transaction_new_for_installation)(
                 inst.raw.as_ptr(),
@@ -55,10 +56,12 @@ impl Transaction {
     }
 
     pub fn add_default_dependency_sources(&self) {
+        // SAFETY: self.raw holds a valid FlatpakTransaction.
         unsafe { (self.api.transaction_add_default_dependency_sources)(self.raw.as_ptr()) };
     }
 
     pub fn is_empty(&self) -> bool {
+        // SAFETY: self.raw holds a valid FlatpakTransaction.
         unsafe { (self.api.transaction_is_empty)(self.raw.as_ptr()) != GFALSE }
     }
 
@@ -67,6 +70,7 @@ impl Transaction {
         let c_ref = to_cstring(ref_name)?;
         let empty_subpaths: [*const c_char; 1] = [ptr::null()];
         let mut err = ptr::null_mut();
+        // SAFETY: self.raw is a valid FlatpakTransaction; C strings and null-terminated empty_subpaths stay alive for this call.
         let ok = unsafe {
             (self.api.transaction_add_install)(
                 self.raw.as_ptr(),
@@ -82,6 +86,7 @@ impl Transaction {
     pub fn add_uninstall(&self, ref_name: &str) -> Result<(), glib::Error> {
         let c_ref = to_cstring(ref_name)?;
         let mut err = ptr::null_mut();
+        // SAFETY: self.raw is a valid FlatpakTransaction and c_ref stays alive for this call.
         let ok = unsafe {
             (self.api.transaction_add_uninstall)(self.raw.as_ptr(), c_ref.as_ptr(), &raw mut err)
         };
@@ -92,6 +97,7 @@ impl Transaction {
         let c_ref = to_cstring(ref_name)?;
         let empty_subpaths: [*const c_char; 1] = [ptr::null()];
         let mut err = ptr::null_mut();
+        // SAFETY: self.raw is a valid FlatpakTransaction; c_ref and null-terminated empty_subpaths stay alive for this call.
         let ok = unsafe {
             (self.api.transaction_add_update)(
                 self.raw.as_ptr(),
@@ -107,6 +113,7 @@ impl Transaction {
     pub fn add_install_flatpakref(&self, data: Vec<u8>) -> Result<(), glib::Error> {
         let bytes = glib::Bytes::from_owned(data);
         let mut err = ptr::null_mut();
+        // SAFETY: self.raw is a valid FlatpakTransaction and bytes stays alive for this call.
         let ok = unsafe {
             (self.api.transaction_add_install_flatpakref)(
                 self.raw.as_ptr(),
@@ -120,6 +127,7 @@ impl Transaction {
     pub fn add_install_bundle(&self, path: &Path) -> Result<(), glib::Error> {
         let file = gio::File::for_path(path);
         let mut err = ptr::null_mut();
+        // SAFETY: self.raw is a valid FlatpakTransaction and file stays alive for this call.
         let ok = unsafe {
             (self.api.transaction_add_install_bundle)(
                 self.raw.as_ptr(),
@@ -183,6 +191,7 @@ impl Transaction {
 
     pub fn run(&self, cancellable: Option<&gio::Cancellable>) -> Result<(), glib::Error> {
         let mut err = ptr::null_mut();
+        // SAFETY: self.raw is a valid FlatpakTransaction; cancellable_ptr borrows cancellable for this call.
         let ok = unsafe {
             (self.api.transaction_run)(
                 self.raw.as_ptr(),
@@ -222,6 +231,7 @@ fn connect_signal(
     data: gpointer,
     destroy: unsafe extern "C" fn(gpointer, *mut GClosure),
 ) {
+    // SAFETY: Callers supply a valid GObject, a matching GCallback trampoline, and Box-allocated user data paired with its destroy notifier.
     unsafe {
         let callback: unsafe extern "C" fn() = std::mem::transmute(handler);
         let handler_id = g_signal_connect_data(
@@ -241,29 +251,35 @@ fn connect_signal(
 
 unsafe extern "C" fn drop_boxed<T>(data: gpointer, _closure: *mut GClosure) {
     if !data.is_null() {
+        // SAFETY: data was produced by Box::into_raw::<T> for this signal and GObject invokes the destroy notifier at most once.
         drop(unsafe { Box::from_raw(data.cast::<T>()) });
     }
 }
 
 unsafe extern "C" fn unref_gobject(ptr: gpointer) {
     if !ptr.is_null() {
+        // SAFETY: g_list_free_full passes each owned GObject element from transaction_get_operations.
         unsafe { g_object_unref(ptr.cast::<GObject>()) };
     }
 }
 
 unsafe extern "C" fn ready_trampoline(tx: *mut FlatpakTransaction, data: gpointer) -> gboolean {
     let _ = catch_unwind(|| {
-        let state = unsafe { &*data.cast::<ReadyData>() };
-        let list = unsafe { (state.api.transaction_get_operations)(tx) };
-        let mut count = 0_usize;
-        let mut cursor = list;
-        while !cursor.is_null() {
-            count += 1;
-            cursor = unsafe { (*cursor).next };
-        }
-        if !list.is_null() {
-            unsafe { glib::ffi::g_list_free_full(list, Some(unref_gobject)) };
-        }
+        // SAFETY: data is the ReadyData pointer registered with this signal, and tx is a valid FlatpakTransaction.
+        let (state, count) = unsafe {
+            let state = &*data.cast::<ReadyData>();
+            let list = (state.api.transaction_get_operations)(tx);
+            let mut count = 0_usize;
+            let mut cursor = list;
+            while !cursor.is_null() {
+                count += 1;
+                cursor = (*cursor).next;
+            }
+            if !list.is_null() {
+                glib::ffi::g_list_free_full(list, Some(unref_gobject));
+            }
+            (state, count)
+        };
         (state.on_ready)(count);
     });
     GTRUE
@@ -276,10 +292,12 @@ unsafe extern "C" fn new_op_trampoline(
     data: gpointer,
 ) {
     let _ = catch_unwind(|| {
-        let state = unsafe { &*data.cast::<NewOpData>() };
-        unsafe {
+        // SAFETY: data is the NewOpData pointer registered with this signal, and progress is a valid FlatpakTransactionProgress.
+        let state = unsafe {
+            let state = &*data.cast::<NewOpData>();
             (state.api.progress_set_update_frequency)(progress, state.update_interval_ms);
-        }
+            state
+        };
         let changed_data = Box::into_raw(Box::new(ProgressChangedData {
             api: state.api,
             on_progress: Arc::clone(&state.on_progress),
@@ -299,15 +317,22 @@ unsafe extern "C" fn progress_changed_trampoline(
     data: gpointer,
 ) {
     let _ = catch_unwind(|| {
-        let state = unsafe { &*data.cast::<ProgressChangedData>() };
-        let pct = unsafe { (state.api.progress_get_progress)(progress) };
-        let estimating = unsafe { (state.api.progress_get_is_estimating)(progress) != GFALSE };
-        let status = unsafe { take_gstring((state.api.progress_get_status)(progress)) };
-        (state.on_progress)(ProgressSnapshot {
-            progress: pct,
-            estimating,
-            status,
-        });
+        // SAFETY: data is the ProgressChangedData pointer registered with this signal, and progress is a valid FlatpakTransactionProgress.
+        let (state, snapshot) = unsafe {
+            let state = &*data.cast::<ProgressChangedData>();
+            let pct = (state.api.progress_get_progress)(progress);
+            let estimating = (state.api.progress_get_is_estimating)(progress) != GFALSE;
+            let status = take_gstring((state.api.progress_get_status)(progress));
+            (
+                state,
+                ProgressSnapshot {
+                    progress: pct,
+                    estimating,
+                    status,
+                },
+            )
+        };
+        (state.on_progress)(snapshot);
     });
 }
 
@@ -319,6 +344,7 @@ unsafe extern "C" fn op_done_trampoline(
     data: gpointer,
 ) {
     let _ = catch_unwind(|| {
+        // SAFETY: data is the Arc callback pointer registered with this signal handler.
         let cb = unsafe { &*data.cast::<Arc<dyn Fn() + Send + Sync>>() };
         cb();
     });
@@ -332,12 +358,16 @@ unsafe extern "C" fn op_error_trampoline(
     data: gpointer,
 ) -> gboolean {
     let cont = catch_unwind(|| {
-        let state = unsafe { &*data.cast::<ErrorData>() };
-        let msg = if error.is_null() {
-            "Flatpak operation failed".to_owned()
-        } else {
-            unsafe { peek_gstring((*error).message) }
-                .unwrap_or_else(|| "Flatpak operation failed".to_owned())
+        // SAFETY: data is the ErrorData pointer registered with this signal; error is checked non-null before reading its message.
+        let (state, msg) = unsafe {
+            let state = &*data.cast::<ErrorData>();
+            let msg = if error.is_null() {
+                "Flatpak operation failed".to_owned()
+            } else {
+                peek_gstring((*error).message)
+                    .unwrap_or_else(|| "Flatpak operation failed".to_owned())
+            };
+            (state, msg)
         };
         tracing::warn!("flatpak transaction operation error: {msg}");
         (state.on_operation_error)(msg);
