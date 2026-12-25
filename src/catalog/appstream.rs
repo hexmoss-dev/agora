@@ -28,13 +28,14 @@ pub fn load_pool_records(load_native: bool, load_flatpak: bool) -> Vec<AppStream
     if load_flatpak {
         flags |= PoolFlags::LOAD_FLATPAK;
     }
-    let mut records = load_pool_with_flags(flags, &desktop_icons);
+    let records = load_pool_with_flags(flags, &desktop_icons);
     if load_flatpak
         && !records.iter().any(|rec| rec.flatpak_bundle.is_some())
         && has_flatpak_appstream_data()
     {
+        drop(records);
         tracing::info!("reloading AppStream pool with IGNORE_CACHE_AGE for Flatpak catalog");
-        records = load_pool_with_flags(flags | PoolFlags::IGNORE_CACHE_AGE, &desktop_icons);
+        return load_pool_with_flags(flags | PoolFlags::IGNORE_CACHE_AGE, &desktop_icons);
     }
     records
 }
@@ -55,13 +56,24 @@ fn load_pool_with_flags(
         return Vec::new();
     };
     let components = cbox.as_array();
-    let mut records = Vec::with_capacity(components.len());
+    let app_count = components
+        .iter()
+        .filter(|component| is_app_component(component))
+        .count();
+    let mut records = Vec::with_capacity(app_count);
     for component in components {
         if let Some(record) = convert_component(&component, desktop_icons) {
             records.push(record);
         }
     }
     records
+}
+
+fn is_app_component(component: &Component) -> bool {
+    matches!(
+        component.kind(),
+        ComponentKind::DesktopApp | ComponentKind::WebApp | ComponentKind::ConsoleApp
+    )
 }
 
 fn has_flatpak_appstream_data() -> bool {
@@ -98,10 +110,7 @@ fn convert_component(
     component: &Component,
     desktop_icons: &HashMap<String, IconSource>,
 ) -> Option<AppStreamRecord> {
-    if !matches!(
-        component.kind(),
-        ComponentKind::DesktopApp | ComponentKind::WebApp | ComponentKind::ConsoleApp
-    ) {
+    if !is_app_component(component) {
         return None;
     }
     let raw_id = component.id()?.to_string();

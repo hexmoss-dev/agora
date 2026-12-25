@@ -118,8 +118,8 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
             continue;
         };
         let canonical_key = first_record.id.as_str().to_ascii_lowercase();
-        let mut entry = record_to_entry(first_record.clone(), first_origins);
         register_aliases(&first_record, &canonical_key, &mut alias_index);
+        let mut entry = record_to_entry(first_record, first_origins);
         for (record, origins) in iter {
             register_aliases(&record, &canonical_key, &mut alias_index);
             merge_into_entry(&mut entry, record, origins);
@@ -251,11 +251,21 @@ fn apply_flatpak_state(origin: &mut OriginInfo, state: Option<&FlatpakInstalledS
 }
 
 fn origin_differs_from_native(origin: &OriginInfo, state: Option<&NativePackageState>) -> bool {
-    let installed = state.is_some_and(|item| item.installed);
-    let version = state
-        .filter(|item| item.installed)
-        .map(|item| item.version.as_str());
-    origin.installed != installed || origin.installed_version.as_deref() != version
+    let installed_item = state.filter(|item| item.installed);
+    let installed = installed_item.is_some();
+    let version = installed_item.map(|item| item.version.as_str());
+    let size = state.and_then(|item| item.size_bytes);
+    let repo_changed = installed_item
+        .map(|item| item.repo.as_str())
+        .filter(|repo| !repo.is_empty())
+        .is_some_and(|repo| match &origin.key {
+            OriginKey::Native { repo: existing, .. } => existing != repo,
+            OriginKey::Flatpak { .. } => false,
+        });
+    origin.installed != installed
+        || origin.installed_version.as_deref() != version
+        || origin.installed_size != size
+        || repo_changed
 }
 
 fn apply_native_state(origin: &mut OriginInfo, state: Option<&NativePackageState>) {
@@ -264,12 +274,29 @@ fn apply_native_state(origin: &mut OriginInfo, state: Option<&NativePackageState
     {
         origin.installed = true;
         origin.installed_version = Some(item.version.clone());
+        origin.installed_size = item.size_bytes;
         if origin.available_version.is_none() {
             origin.available_version = Some(item.version.clone());
+        }
+        if !item.repo.is_empty()
+            && let OriginKey::Native { repo, .. } = &mut origin.key
+            && *repo != item.repo
+        {
+            repo.clone_from(&item.repo);
+            origin.display_label = native_repo_label(&item.repo);
         }
     } else {
         origin.installed = false;
         origin.installed_version = None;
+        origin.installed_size = state.and_then(|item| item.size_bytes);
+    }
+}
+
+fn native_repo_label(repo: &str) -> String {
+    if repo.is_empty() || repo == "os" {
+        tr!("origin-native-plain")
+    } else {
+        tr!("origin-native-repo", repo = humanize_remote(repo))
     }
 }
 
@@ -523,11 +550,7 @@ fn build_origins_for_record<S: std::hash::BuildHasher>(
                 .map(|item| item.repo.clone())
                 .filter(|repo| !repo.is_empty())
                 .unwrap_or_else(|| record.origin_name.clone());
-            let repo_label = if repo.is_empty() || repo == "os" {
-                tr!("origin-native-plain")
-            } else {
-                tr!("origin-native-repo", repo = humanize_remote(&repo))
-            };
+            let repo_label = native_repo_label(&repo);
             origins.push(OriginInfo {
                 key: OriginKey::Native {
                     package_name: pkg_name.clone(),
