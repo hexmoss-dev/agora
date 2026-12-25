@@ -3,10 +3,11 @@ use std::{
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
-    process::{Child, Command, ExitCode, Stdio},
+    process::{Child, ChildStdout, Command, ExitCode, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::Duration,
@@ -211,7 +212,7 @@ fn spawn_child_worker(spec: &TransactionSpec) -> io::Result<(Child, UnixStream)>
         .arg("--flatpak-worker")
         .arg(&sock_path)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
 
@@ -234,37 +235,104 @@ fn spawn_child_worker(spec: &TransactionSpec) -> io::Result<(Child, UnixStream)>
     Ok((child, stream))
 }
 
+enum AcceptEvent {
+    Connected(io::Result<UnixStream>),
+    ChildExited,
+}
+
+fn spawn_accept_thread(
+    listener: UnixListener,
+    tx: mpsc::Sender<AcceptEvent>,
+    done: Arc<AtomicBool>,
+) -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("flatpak-accept".to_owned())
+        .spawn(move || {
+            let result = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break Ok(stream),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => break Err(err),
+                }
+            };
+            if !done.load(Ordering::Acquire) {
+                let _ = tx.send(AcceptEvent::Connected(result));
+            }
+        })
+}
+
+fn spawn_exit_watcher(
+    mut stdout: ChildStdout,
+    tx: mpsc::Sender<AcceptEvent>,
+    done: Arc<AtomicBool>,
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("flatpak-exit".to_owned())
+        .spawn(move || {
+            let mut buf = [0_u8; 64];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            if !done.load(Ordering::Acquire) {
+                let _ = tx.send(AcceptEvent::ChildExited);
+            }
+        })?;
+    Ok(())
+}
+
 fn accept_with_timeout(
     listener: &UnixListener,
     child: &mut Child,
     timeout: Duration,
 ) -> io::Result<UnixStream> {
-    listener.set_nonblocking(true)?;
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false)?;
-                return Ok(stream);
-            }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                if child.try_wait()?.is_some() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "flatpak worker exited before connecting",
-                    ));
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "timed out waiting for flatpak worker connection",
-                    ));
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => return Err(err),
-        }
+    if child.try_wait()?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "flatpak worker exited before connecting",
+        ));
     }
+
+    let sock_path = listener
+        .local_addr()
+        .ok()
+        .and_then(|addr| addr.as_pathname().map(Path::to_path_buf));
+    let accept_listener = listener.try_clone()?;
+    let (tx, rx) = mpsc::channel();
+    let done = Arc::new(AtomicBool::new(false));
+    if let Some(stdout) = child.stdout.take() {
+        spawn_exit_watcher(stdout, tx.clone(), Arc::clone(&done))?;
+    }
+    let accept_thread = spawn_accept_thread(accept_listener, tx, Arc::clone(&done))?;
+
+    let (outcome, needs_wake) = match rx.recv_timeout(timeout) {
+        Ok(AcceptEvent::Connected(result)) => (result, false),
+        Ok(AcceptEvent::ChildExited) | Err(mpsc::RecvTimeoutError::Disconnected) => (
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "flatpak worker exited before connecting",
+            )),
+            true,
+        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => (
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for flatpak worker connection",
+            )),
+            true,
+        ),
+    };
+
+    done.store(true, Ordering::Release);
+    if needs_wake && let Some(path) = sock_path {
+        let _ = UnixStream::connect(path);
+    }
+    let _ = accept_thread.join();
+    outcome
 }
 
 fn read_worker_stream(
@@ -408,111 +476,4 @@ fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use super::*;
-    use crate::{
-        backend::flatpak::FlatpakAction,
-        model::{FlatpakScope, LocalFileKind, LocalPackageInfo},
-    };
-
-    #[test]
-    fn roundtrips_transaction_specs_and_worker_events() {
-        let specs = [
-            TransactionSpec {
-                job_id: 1,
-                target_key: "flatpak:user:flathub:app/org.demo.App/x86_64/stable".to_owned(),
-                title: "Demo".to_owned(),
-                kind: JobKind::Install,
-                scope: FlatpakScope::User,
-                action: FlatpakAction::Install {
-                    remote: "flathub".to_owned(),
-                    ref_name: "app/org.demo.App/x86_64/stable".to_owned(),
-                },
-            },
-            TransactionSpec {
-                job_id: 2,
-                target_key: "unused-user".to_owned(),
-                title: "Unused".to_owned(),
-                kind: JobKind::RemoveUnused,
-                scope: FlatpakScope::User,
-                action: FlatpakAction::RemoveUnused,
-            },
-            TransactionSpec {
-                job_id: 3,
-                target_key: "local:/tmp/demo.flatpakref".to_owned(),
-                title: "Demo".to_owned(),
-                kind: JobKind::InstallLocal,
-                scope: FlatpakScope::System,
-                action: FlatpakAction::InstallLocal(LocalPackageInfo {
-                    path: PathBuf::from("/tmp/demo.flatpakref"),
-                    kind: LocalFileKind::FlatpakRef,
-                    name: "Demo".to_owned(),
-                    id: Some("org.demo.App".to_owned()),
-                    version: None,
-                    summary: None,
-                    remote_url: Some("https://dl.flathub.org/repo/".to_owned()),
-                    signed: true,
-                    size_bytes: 512,
-                }),
-            },
-        ];
-
-        for spec in specs {
-            let mut buf = Vec::new();
-            write_frame(&mut buf, &spec).expect("encode spec");
-            let mut cursor = buf.as_slice();
-            let decoded: TransactionSpec = read_frame(&mut cursor)
-                .expect("decode spec")
-                .expect("present");
-            assert_eq!(decoded.job_id, spec.job_id);
-            assert_eq!(decoded.title, spec.title);
-        }
-
-        let events = [
-            WorkerEvent::Progress(ActiveJob {
-                id: 1,
-                target_key: "k".to_owned(),
-                title: "Demo".to_owned(),
-                kind: JobKind::Install,
-                phase: JobPhase::Downloading,
-                progress: Some(0.5),
-                status_text: "Downloading".to_owned(),
-                allow_cancel: true,
-            }),
-            WorkerEvent::DoneOk {
-                message: "Installed".to_owned(),
-            },
-            WorkerEvent::DoneErr {
-                error: BackendError::Canceled,
-            },
-            WorkerEvent::DoneErr {
-                error: BackendError::Failed("boom".to_owned()),
-            },
-        ];
-        for event in events {
-            let mut buf = Vec::new();
-            write_frame(&mut buf, &WorkerFrame { event }).expect("encode event");
-            let mut cursor = buf.as_slice();
-            let decoded: WorkerFrame = read_frame(&mut cursor)
-                .expect("decode event")
-                .expect("present");
-            assert!(matches!(
-                decoded.event,
-                WorkerEvent::Progress(_) | WorkerEvent::DoneOk { .. } | WorkerEvent::DoneErr { .. }
-            ));
-        }
-    }
-
-    #[test]
-    fn rejects_oversized_or_zero_length_frames() {
-        let zero = 0_u32.to_be_bytes();
-        let mut cursor = zero.as_slice();
-        assert!(read_frame::<WorkerFrame>(&mut cursor).is_err());
-
-        let huge = ((MAX_FRAME_BYTES as u32) + 1).to_be_bytes();
-        let mut cursor = huge.as_slice();
-        assert!(read_frame::<WorkerFrame>(&mut cursor).is_err());
-    }
-}
+mod tests;
