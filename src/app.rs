@@ -1,6 +1,7 @@
 mod events;
 mod launch;
 mod message;
+mod updates;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -745,63 +746,6 @@ impl Agora {
                     job.allow_cancel = false;
                     self.jobs_rev = self.jobs_rev.wrapping_add(1);
                     self.backend.send(BackendCommand::CancelJob { job_id });
-                }
-                None
-            }
-            other => Some(other),
-        }
-    }
-
-    fn handle_updates(&mut self, message: Message) -> Option<Message> {
-        match message {
-            Message::RefreshUpdates => {
-                if !self.network_online || self.checking_updates {
-                    return None;
-                }
-                self.checking_updates = true;
-                self.updates_rev = self.updates_rev.wrapping_add(1);
-                self.backend
-                    .send(BackendCommand::RefreshUpdates { force: true });
-                None
-            }
-            Message::UpdateItem(update_id) => {
-                self.backend.send(BackendCommand::UpdateItem {
-                    update_id,
-                    native_offline: self.prefs.native_offline_updates,
-                });
-                None
-            }
-            Message::UpdateAll => {
-                self.backend.send(BackendCommand::UpdateAll {
-                    native_offline: self.prefs.native_offline_updates,
-                });
-                None
-            }
-            Message::UpdateSystemGroup => {
-                self.backend.send(BackendCommand::UpdateSystemGroup {
-                    native_offline: self.prefs.native_offline_updates,
-                });
-                None
-            }
-            Message::RequestOfflineRestart => {
-                if let OfflineUpdateState::Prepared { count } = self.offline_state {
-                    self.modal = ActiveModal::ConfirmOfflineRestart { count };
-                }
-                None
-            }
-            Message::ConfirmOfflineRestart => {
-                self.backend.send(BackendCommand::TriggerOfflineReboot);
-                None
-            }
-            Message::DismissOfflineResult => {
-                self.offline_state = OfflineUpdateState::None;
-                self.updates_rev = self.updates_rev.wrapping_add(1);
-                self.backend.send(BackendCommand::DismissOfflineResult);
-                None
-            }
-            Message::RemoveUnusedRuntimes => {
-                if !self.is_removing_unused() {
-                    self.backend.send(BackendCommand::RemoveUnusedRuntimes);
                 }
                 None
             }

@@ -217,13 +217,7 @@ fn installed_origin_row(
 
 fn build_runtimes_section(data: &RuntimesKey) -> View<Message> {
     let mut rows: Vec<View<Message>> = Vec::with_capacity(data.runtimes.len() + 1);
-    let unused_count = data.runtimes.iter().filter(|rt| rt.unused).count();
-    let unused_bytes: u64 = data
-        .runtimes
-        .iter()
-        .filter(|rt| rt.unused)
-        .map(|rt| rt.installed_size)
-        .sum();
+    let (unused_count, unused_bytes) = RuntimeEntry::unused_summary(&data.runtimes);
 
     if unused_count > 0 {
         let cleanup_row = list_row(tr!("runtimes-unused-title", count = unused_count as u64))
@@ -236,7 +230,7 @@ fn build_runtimes_section(data: &RuntimesKey) -> View<Message> {
                 button(tr!("action-remove-unused"))
                     .small()
                     .enabled(!data.removing_unused)
-                    .on_press(Message::RemoveUnusedRuntimes),
+                    .on_press(Message::RequestRemoveUnusedRuntimes),
             );
         rows.push(cleanup_row.into());
     }

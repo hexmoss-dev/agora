@@ -310,6 +310,14 @@ alert-restart-body = { $count ->
     [one] Your computer will restart to install 1 prepared system update.
    *[other] Your computer will restart to install { $count } prepared system updates.
 }
+alert-remove-unused-title = { $count ->
+    [one] Remove 1 Unused Runtime?
+   *[other] Remove { $count } Unused Runtimes?
+}
+alert-remove-unused-body = { $count ->
+    [one] This removes 1 unused runtime and frees { $size } of disk space. Applications that need it later will download it again.
+   *[other] This removes { $count } unused runtimes and frees { $size } of disk space. Applications that need them later will download them again.
+}
 
 toast-operation-canceled = Operation canceled
 toast-auth-canceled = Authorization canceled

@@ -77,6 +77,10 @@ pub enum ActiveModal {
     ConfirmOfflineRestart {
         count: usize,
     },
+    ConfirmRemoveUnused {
+        count: usize,
+        bytes: u64,
+    },
     Lightbox {
         app_id: AppId,
         index: usize,
@@ -138,7 +142,8 @@ pub enum Message {
     RequestOfflineRestart,
     ConfirmOfflineRestart,
     DismissOfflineResult,
-    RemoveUnusedRuntimes,
+    RequestRemoveUnusedRuntimes,
+    ConfirmRemoveUnusedRuntimes,
     OpenSources,
     OpenAddRemote,
     AddRemoteName(String),
