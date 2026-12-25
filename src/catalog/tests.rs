@@ -223,3 +223,65 @@ fn reconciles_installed_state_in_place_without_remaking_catalog() {
     reconcile_installed_state(&mut apps, &[], &HashMap::new(), true);
     assert!(!apps[0].is_installed());
 }
+
+#[test]
+fn canonical_first_record_registers_aliases_for_orphan_flatpaks_and_reconciles_native_metadata() {
+    let mut native_rec = sample_record("org.example.Demo", false);
+    native_rec.aliases = vec![AppId::normalized("legacy-demo.desktop")];
+    native_rec.origin_name = "os".to_owned();
+
+    let orphan_fp = vec![FlatpakInstalledState {
+        app_id: AppId("legacy-demo".to_owned()),
+        name: "Demo".to_owned(),
+        summary: String::new(),
+        scope: FlatpakScope::User,
+        remote: "flathub".to_owned(),
+        ref_name: "app/legacy-demo/x86_64/stable".to_owned(),
+        branch: "stable".to_owned(),
+        version: Some("2.0".to_owned()),
+        installed_size: 4_000,
+        eol: None,
+        permissions: None,
+    }];
+    let mut apps = merge_catalog(
+        vec![native_rec],
+        &orphan_fp,
+        &[],
+        &HashMap::new(),
+        true,
+        true,
+    );
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].origins.len(), 2);
+
+    let mut native = HashMap::new();
+    native.insert(
+        "demo".to_owned(),
+        NativePackageState {
+            package_name: "demo".to_owned(),
+            version: "2.1".to_owned(),
+            repo: "copr:copr.fedorainfracloud.org:sachesi:meridian".to_owned(),
+            installed: true,
+            size_bytes: Some(250_000),
+        },
+    );
+    reconcile_installed_state(&mut apps, &orphan_fp, &native, true);
+
+    let native_origin = apps[0]
+        .origins
+        .iter()
+        .find(|origin| matches!(origin.key, OriginKey::Native { .. }))
+        .expect("native origin");
+    assert!(native_origin.installed);
+    assert_eq!(native_origin.installed_version.as_deref(), Some("2.1"));
+    assert_eq!(native_origin.installed_size, Some(250_000));
+    assert_eq!(
+        native_origin.display_label,
+        tr!("origin-native-repo", repo = "COPR (sachesi/meridian)")
+    );
+    assert!(matches!(
+        &native_origin.key,
+        OriginKey::Native { repo, .. }
+            if repo == "copr:copr.fedorainfracloud.org:sachesi:meridian"
+    ));
+}
