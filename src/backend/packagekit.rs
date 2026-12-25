@@ -1,33 +1,29 @@
+mod offline;
+#[cfg(test)]
+mod tests;
+mod transaction;
+
 use std::{
     collections::HashMap,
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-    pin::pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-use futures_util::{StreamExt, future::Either};
-use meridian_loop::bus::{self, Properties};
-use serde::{Deserialize, Serialize};
-use zbus::{
-    Connection,
-    zvariant::{OwnedObjectPath, OwnedValue},
-};
+use meridian_loop::bus;
+use zbus::{Connection, zvariant::OwnedObjectPath};
 
 use crate::{
     catalog::NativePackageState,
     i18n::active_locale,
     model::{
-        ActiveJob, BackendAvailability, BackendError, IconSource, JobKind, JobPhase,
-        OfflineUpdateState, OriginKey, PendingUpdate, RepoKind, RepoSource, SystemPackage,
-        UpdateSeverity,
+        ActiveJob, BackendAvailability, BackendError, IconSource, JobKind, OriginKey,
+        PendingUpdate, RepoSource, SystemPackage, UpdateSeverity,
     },
-    tr,
 };
+
+use transaction::{TxOutcome, UpdateDetailRecord, collect_tx_signals};
 
 pub const PK_SERVICE: &str = "org.freedesktop.PackageKit";
 pub const PK_PATH: &str = "/org/freedesktop/PackageKit";
@@ -54,32 +50,12 @@ const INFO_SECURITY: u32 = 8;
 const INFO_REMOVING: u32 = 13;
 const INFO_CRITICAL: u32 = 26;
 
-const RESTART_SYSTEM: u32 = 4;
-const RESTART_SECURITY_SYSTEM: u32 = 6;
-
-const EXIT_SUCCESS: u32 = 1;
-const EXIT_CANCELLED: u32 = 3;
-const EXIT_CANCELLED_PRIORITY: u32 = 9;
-
 const ERR_NO_NETWORK: u32 = 2;
 const ERR_PACKAGE_NOT_FOUND: u32 = 8;
 const ERR_TRANSACTION_CANCELLED: u32 = 17;
 const ERR_NOT_AUTHORIZED: u32 = 48;
 
-const STATUS_WAIT: u32 = 1;
-const STATUS_DOWNLOAD: u32 = 8;
-const STATUS_WAITING_FOR_LOCK: u32 = 30;
-const STATUS_WAITING_FOR_AUTH: u32 = 31;
-
 const RESOLVE_CHUNK_SIZE: usize = 250;
-// Bounds signal accumulation against pathological or flooding daemon responses.
-const MAX_PK_PACKAGES: usize = 100_000;
-const MAX_PK_REPOS: usize = 1024;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct OfflineAckState {
-    acknowledged: Option<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedPackageId {
@@ -138,21 +114,6 @@ pub fn map_pk_error(code: u32, details: &str) -> BackendError {
 #[derive(Clone)]
 pub struct PackageKitClient {
     bus: Connection,
-}
-
-#[derive(Default)]
-struct TxOutcome {
-    packages: Vec<(u32, String, String)>,
-    repos: Vec<RepoSource>,
-    update_details: HashMap<String, UpdateDetailRecord>,
-    error: Option<(u32, String)>,
-    exit_code: u32,
-}
-
-#[derive(Debug, Clone)]
-struct UpdateDetailRecord {
-    changelog: Option<String>,
-    requires_restart: bool,
 }
 
 pub struct ProgressContext {
@@ -603,143 +564,6 @@ impl PackageKitClient {
             .map_err(|err| BackendError::Failed(err.to_string()))
     }
 
-    pub async fn offline_state(&self) -> OfflineUpdateState {
-        let props = self
-            .bus
-            .call_method(
-                Some(PK_SERVICE),
-                PK_PATH,
-                Some(bus::PROPERTIES),
-                "GetAll",
-                &(PK_OFFLINE_IFACE,),
-            )
-            .await
-            .ok()
-            .and_then(|reply| reply.body().deserialize::<(Properties,)>().ok())
-            .map(|(props,)| props)
-            .unwrap_or_default();
-
-        let prepared = props
-            .get("UpdatePrepared")
-            .and_then(|val| bool::try_from(val).ok())
-            .unwrap_or(false);
-        if prepared {
-            let count = self
-                .bus
-                .call_method(
-                    Some(PK_SERVICE),
-                    PK_PATH,
-                    Some(PK_OFFLINE_IFACE),
-                    "GetPrepared",
-                    &(),
-                )
-                .await
-                .ok()
-                .and_then(|reply| reply.body().deserialize::<(Vec<String>,)>().ok())
-                .map_or(1, |(items,)| items.len().max(1));
-            return OfflineUpdateState::Prepared { count };
-        }
-        self.read_offline_results().await
-    }
-
-    async fn read_offline_results(&self) -> OfflineUpdateState {
-        let Ok(reply) = self
-            .bus
-            .call_method(
-                Some(PK_SERVICE),
-                PK_PATH,
-                Some(PK_OFFLINE_IFACE),
-                "GetResults",
-                &(),
-            )
-            .await
-        else {
-            return OfflineUpdateState::None;
-        };
-        let Ok((results,)) = reply.body().deserialize::<(Properties,)>() else {
-            return OfflineUpdateState::None;
-        };
-        if results.is_empty() {
-            return OfflineUpdateState::None;
-        }
-        let fingerprint = offline_result_fingerprint(&results);
-        let ack_path = offline_ack_path();
-        let ack = meridian_loop::off_thread(move || read_offline_ack(&ack_path))
-            .await
-            .unwrap_or_default();
-        if ack.acknowledged.as_deref() == Some(fingerprint.as_str()) {
-            return OfflineUpdateState::None;
-        }
-        let succeeded = results
-            .get("Success")
-            .and_then(|val| bool::try_from(val).ok())
-            .unwrap_or(false);
-        if succeeded {
-            OfflineUpdateState::CompletedSuccess
-        } else {
-            let detail = results
-                .get("ErrorDetails")
-                .and_then(|val| String::try_from(val.try_clone().ok()?).ok())
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| tr!("offline-update-failed-fallback"));
-            OfflineUpdateState::CompletedError(detail)
-        }
-    }
-
-    pub async fn trigger_offline_update(&self) -> Result<(), BackendError> {
-        bus::ask_authorized::<()>(
-            &self.bus,
-            (PK_SERVICE, PK_PATH, PK_OFFLINE_IFACE),
-            "Trigger",
-            &("reboot",),
-        )
-        .await
-        .map_err(|err| map_dbus_error(&err))
-    }
-
-    pub async fn clear_offline_results(&self) {
-        if let Ok(reply) = self
-            .bus
-            .call_method(
-                Some(PK_SERVICE),
-                PK_PATH,
-                Some(PK_OFFLINE_IFACE),
-                "GetResults",
-                &(),
-            )
-            .await
-            && let Ok((results,)) = reply.body().deserialize::<(Properties,)>()
-            && !results.is_empty()
-        {
-            let ack = OfflineAckState {
-                acknowledged: Some(offline_result_fingerprint(&results)),
-            };
-            let path = offline_ack_path();
-            match meridian_loop::off_thread(move || write_offline_ack(&path, &ack)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    tracing::warn!("could not save offline update acknowledgment: {error}");
-                }
-                Err(_) => {
-                    tracing::warn!("offline update acknowledgment worker panicked");
-                }
-            }
-        }
-        if let Err(error) = self
-            .bus
-            .call_method(
-                Some(PK_SERVICE),
-                PK_PATH,
-                Some(PK_OFFLINE_IFACE),
-                "ClearResults",
-                &(),
-            )
-            .await
-        {
-            tracing::debug!("PackageKit ClearResults skipped: {error}");
-        }
-    }
-
     async fn run_tx<F, Fut>(
         &self,
         interactive: bool,
@@ -838,199 +662,6 @@ async fn call_tx_void<B: serde::Serialize + zbus::zvariant::DynamicType>(
     }
 }
 
-async fn collect_tx_signals(
-    tx_signals: impl futures_util::Stream<Item = zbus::Message>,
-    prop_signals: impl futures_util::Stream<Item = zbus::Message>,
-    progress: Option<ProgressContext>,
-) -> Result<TxOutcome, BackendError> {
-    let mut tx_signals = pin!(tx_signals);
-    let mut prop_signals = pin!(prop_signals);
-    let mut outcome = TxOutcome::default();
-    let mut pct: Option<f32> = None;
-    let mut allow_cancel = true;
-    let mut phase = JobPhase::Downloading;
-
-    loop {
-        match futures_util::future::select(tx_signals.next(), prop_signals.next()).await {
-            Either::Left((Some(msg), _)) => {
-                if handle_tx_signal(&msg, &mut outcome) {
-                    break;
-                }
-            }
-            Either::Right((Some(msg), _)) => {
-                apply_tx_property_change(
-                    &msg,
-                    &mut pct,
-                    &mut allow_cancel,
-                    &mut phase,
-                    progress.as_ref(),
-                );
-            }
-            Either::Left((None, _)) | Either::Right((None, _)) => break,
-        }
-    }
-
-    finalize_tx_outcome(outcome)
-}
-
-fn finalize_tx_outcome(mut outcome: TxOutcome) -> Result<TxOutcome, BackendError> {
-    if matches!(outcome.exit_code, EXIT_CANCELLED | EXIT_CANCELLED_PRIORITY) {
-        return Err(BackendError::Canceled);
-    }
-    if let Some((code, details)) = outcome.error.take() {
-        return Err(map_pk_error(code, &details));
-    }
-    if outcome.exit_code == 0 {
-        return Err(BackendError::Failed(
-            "PackageKit transaction ended unexpectedly".to_owned(),
-        ));
-    }
-    if outcome.exit_code != EXIT_SUCCESS {
-        return Err(BackendError::Failed(format!(
-            "PackageKit transaction ended with status {}",
-            outcome.exit_code
-        )));
-    }
-    Ok(outcome)
-}
-
-fn handle_tx_signal(msg: &zbus::Message, outcome: &mut TxOutcome) -> bool {
-    let header = msg.header();
-    let Some(member) = header.member() else {
-        return false;
-    };
-    match member.as_str() {
-        "Package" => {
-            if outcome.packages.len() < MAX_PK_PACKAGES
-                && let Some((info, pkg_id, summary)) = bus::body::<(u32, String, String)>(msg)
-            {
-                outcome.packages.push((info, pkg_id, summary));
-            }
-        }
-        "RepoDetail" => {
-            if outcome.repos.len() < MAX_PK_REPOS
-                && let Some((repo_id, description, enabled)) =
-                    bus::body::<(String, String, bool)>(msg)
-            {
-                let title = if description.trim().is_empty() {
-                    repo_id.clone()
-                } else {
-                    description.clone()
-                };
-                outcome.repos.push(RepoSource {
-                    id: repo_id,
-                    title,
-                    url: None,
-                    description: Some(description),
-                    enabled,
-                    kind: RepoKind::Native,
-                });
-            }
-        }
-        "UpdateDetail" => {
-            type UpdateDetailTuple = (
-                String,
-                Vec<String>,
-                Vec<String>,
-                Vec<String>,
-                Vec<String>,
-                Vec<String>,
-                u32,
-                String,
-                String,
-                u32,
-                String,
-                String,
-            );
-            if let Some(detail) = bus::body::<UpdateDetailTuple>(msg) {
-                let changelog = if detail.7.trim().is_empty() {
-                    (!detail.8.trim().is_empty()).then_some(detail.8)
-                } else {
-                    Some(detail.7)
-                };
-                let requires_restart = matches!(detail.6, RESTART_SYSTEM | RESTART_SECURITY_SYSTEM);
-                outcome.update_details.insert(
-                    detail.0,
-                    UpdateDetailRecord {
-                        changelog,
-                        requires_restart,
-                    },
-                );
-            }
-        }
-        "ErrorCode" => {
-            if let Some((code, details)) = bus::body::<(u32, String)>(msg) {
-                outcome.error = Some((code, details));
-            }
-        }
-        "Finished" => {
-            if let Some((exit, _runtime)) = bus::body::<(u32, u32)>(msg) {
-                outcome.exit_code = exit;
-            }
-            return true;
-        }
-        "Destroy" => {
-            return true;
-        }
-        _ => {}
-    }
-    false
-}
-
-fn apply_tx_property_change(
-    msg: &zbus::Message,
-    pct: &mut Option<f32>,
-    allow_cancel: &mut bool,
-    phase: &mut JobPhase,
-    progress: Option<&ProgressContext>,
-) {
-    let Some((iface, changed, _)) = bus::body::<(String, Properties, Vec<String>)>(msg) else {
-        return;
-    };
-    if iface != PK_TX_IFACE {
-        return;
-    }
-    if let Some(val) = changed.get("Percentage").and_then(as_u32) {
-        *pct = (val <= 100).then(|| (val as f32) / 100.0);
-    }
-    if let Some(val) = changed
-        .get("AllowCancel")
-        .and_then(|v| bool::try_from(v).ok())
-    {
-        *allow_cancel = val;
-    }
-    if let Some(status) = changed.get("Status").and_then(as_u32) {
-        *phase = map_pk_status_phase(status);
-    }
-    if let Some(ctx) = progress
-        && !ctx.is_canceled()
-    {
-        (ctx.on_update)(ActiveJob {
-            id: ctx.job_id,
-            target_key: ctx.target_key.clone(),
-            title: ctx.title.clone(),
-            kind: ctx.kind,
-            phase: *phase,
-            progress: *pct,
-            status_text: ctx.title.clone(),
-            allow_cancel: *allow_cancel,
-        });
-    }
-}
-
-fn map_pk_status_phase(status: u32) -> JobPhase {
-    match status {
-        STATUS_WAIT | STATUS_WAITING_FOR_LOCK => JobPhase::Queued,
-        STATUS_DOWNLOAD => JobPhase::Downloading,
-        STATUS_WAITING_FOR_AUTH => JobPhase::Authorizing,
-        _ => JobPhase::Applying,
-    }
-}
-
-fn as_u32(val: &OwnedValue) -> Option<u32> {
-    u32::try_from(val).ok()
-}
-
 fn map_dbus_error(error: &zbus::Error) -> BackendError {
     let text = error.to_string();
     if text.contains("NotAuthorized") || text.contains("org.freedesktop.PolicyKit") {
@@ -1039,142 +670,5 @@ fn map_dbus_error(error: &zbus::Error) -> BackendError {
         BackendError::Unavailable(text)
     } else {
         BackendError::Failed(text)
-    }
-}
-
-fn offline_result_fingerprint(results: &Properties) -> String {
-    use std::fmt::Write as _;
-
-    let mut keys: Vec<&str> = results.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    let mut summary = String::new();
-    for key in keys {
-        if let Some(val) = results.get(key) {
-            let _ = write!(summary, "{key}={val:?};");
-        }
-    }
-    summary
-}
-
-fn offline_ack_path() -> PathBuf {
-    meridian_dirs::state_home()
-        .join("agora")
-        .join("offline-result.toml")
-}
-
-fn read_offline_ack(path: &Path) -> OfflineAckState {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-fn write_offline_ack(path: &Path, state: &OfflineAckState) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let encoded = toml::to_string(state).map_err(std::io::Error::other)?;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(encoded.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|err| err.error)?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_packagekit_package_ids() {
-        let installed = parse_package_id("ripgrep;14.1.1-1.fc45;x86_64;installed:fedora")
-            .expect("installed id");
-        assert_eq!(installed.name, "ripgrep");
-        assert_eq!(installed.version, "14.1.1-1.fc45");
-        assert_eq!(installed.arch, "x86_64");
-        assert_eq!(installed.repo, "fedora");
-        assert!(installed.installed_hint);
-
-        let available =
-            parse_package_id("blender;4.3.1-2.fc45;x86_64;updates").expect("available id");
-        assert_eq!(available.repo, "updates");
-        assert!(!available.installed_hint);
-        assert!(parse_package_id(";bad").is_none());
-    }
-
-    #[test]
-    fn matches_packagekit_protocol_enum_values() {
-        assert_eq!(FILTER_INSTALLED, 1 << 2);
-        assert_eq!(FILTER_NOT_INSTALLED, 1 << 3);
-        assert_eq!(TX_FLAG_ONLY_TRUSTED, 1 << 1);
-        assert_eq!(TX_FLAG_SIMULATE, 1 << 2);
-        assert_eq!(TX_FLAG_ONLY_DOWNLOAD, 1 << 3);
-        assert_eq!(INFO_REMOVING, 13);
-        assert_eq!(INFO_CRITICAL, 26);
-        assert_eq!(ERR_NO_NETWORK, 2);
-        assert_eq!(ERR_PACKAGE_NOT_FOUND, 8);
-        assert_eq!(ERR_TRANSACTION_CANCELLED, 17);
-        assert_eq!(ERR_NOT_AUTHORIZED, 48);
-        assert_eq!(map_pk_status_phase(30), JobPhase::Queued);
-        assert_eq!(map_pk_status_phase(31), JobPhase::Authorizing);
-        assert_eq!(map_pk_status_phase(29), JobPhase::Applying);
-    }
-
-    #[test]
-    fn maps_packagekit_severities_and_errors() {
-        assert_eq!(map_pk_severity(INFO_SECURITY), UpdateSeverity::Security);
-        assert_eq!(map_pk_severity(INFO_IMPORTANT), UpdateSeverity::Critical);
-        assert_eq!(map_pk_severity(INFO_CRITICAL), UpdateSeverity::Critical);
-        assert_eq!(map_pk_severity(INFO_BUGFIX), UpdateSeverity::Bugfix);
-        assert_eq!(
-            map_pk_error(ERR_NOT_AUTHORIZED, "denied"),
-            BackendError::AuthorizationDenied
-        );
-        assert_eq!(
-            map_pk_error(ERR_TRANSACTION_CANCELLED, "canceled"),
-            BackendError::Canceled
-        );
-        assert_eq!(
-            map_pk_error(ERR_NO_NETWORK, "offline"),
-            BackendError::Network("offline".to_owned())
-        );
-        assert_eq!(
-            map_pk_error(ERR_PACKAGE_NOT_FOUND, "missing"),
-            BackendError::NotFound("missing".to_owned())
-        );
-    }
-
-    #[test]
-    fn incomplete_or_destroyed_transaction_fails_instead_of_succeeding() {
-        let err = finalize_tx_outcome(TxOutcome::default())
-            .err()
-            .expect("exit_code 0 must fail");
-        assert!(matches!(err, BackendError::Failed(_)));
-
-        let canceled = finalize_tx_outcome(TxOutcome {
-            exit_code: EXIT_CANCELLED_PRIORITY,
-            ..TxOutcome::default()
-        })
-        .err()
-        .expect("priority cancel must fail as Canceled");
-        assert_eq!(canceled, BackendError::Canceled);
-
-        let ok = finalize_tx_outcome(TxOutcome {
-            exit_code: EXIT_SUCCESS,
-            ..TxOutcome::default()
-        });
-        assert!(ok.is_ok());
-    }
-
-    #[test]
-    fn persists_offline_result_acknowledgment() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("offline-result.toml");
-        let ack = OfflineAckState {
-            acknowledged: Some("Success=true;".to_owned()),
-        };
-        write_offline_ack(&path, &ack).expect("write ack");
-        assert_eq!(read_offline_ack(&path), ack);
     }
 }
