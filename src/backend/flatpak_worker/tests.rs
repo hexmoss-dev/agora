@@ -1,0 +1,175 @@
+use std::path::PathBuf;
+
+use super::*;
+use crate::{
+    backend::flatpak::FlatpakAction,
+    model::{FlatpakScope, LocalFileKind, LocalPackageInfo},
+};
+
+#[test]
+fn roundtrips_transaction_specs_and_worker_events() {
+    let specs = [
+        TransactionSpec {
+            job_id: 1,
+            target_key: "flatpak:user:flathub:app/org.demo.App/x86_64/stable".to_owned(),
+            title: "Demo".to_owned(),
+            kind: JobKind::Install,
+            scope: FlatpakScope::User,
+            action: FlatpakAction::Install {
+                remote: "flathub".to_owned(),
+                ref_name: "app/org.demo.App/x86_64/stable".to_owned(),
+            },
+        },
+        TransactionSpec {
+            job_id: 2,
+            target_key: "unused-user".to_owned(),
+            title: "Unused".to_owned(),
+            kind: JobKind::RemoveUnused,
+            scope: FlatpakScope::User,
+            action: FlatpakAction::RemoveUnused,
+        },
+        TransactionSpec {
+            job_id: 3,
+            target_key: "local:/tmp/demo.flatpakref".to_owned(),
+            title: "Demo".to_owned(),
+            kind: JobKind::InstallLocal,
+            scope: FlatpakScope::System,
+            action: FlatpakAction::InstallLocal(LocalPackageInfo {
+                path: PathBuf::from("/tmp/demo.flatpakref"),
+                kind: LocalFileKind::FlatpakRef,
+                name: "Demo".to_owned(),
+                id: Some("org.demo.App".to_owned()),
+                version: None,
+                summary: None,
+                remote_url: Some("https://dl.flathub.org/repo/".to_owned()),
+                signed: true,
+                size_bytes: 512,
+            }),
+        },
+    ];
+
+    for spec in specs {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &spec).expect("encode spec");
+        let mut cursor = buf.as_slice();
+        let decoded: TransactionSpec = read_frame(&mut cursor)
+            .expect("decode spec")
+            .expect("present");
+        assert_eq!(decoded.job_id, spec.job_id);
+        assert_eq!(decoded.title, spec.title);
+    }
+
+    let events = [
+        WorkerEvent::Progress(ActiveJob {
+            id: 1,
+            target_key: "k".to_owned(),
+            title: "Demo".to_owned(),
+            kind: JobKind::Install,
+            phase: JobPhase::Downloading,
+            progress: Some(0.5),
+            status_text: "Downloading".to_owned(),
+            allow_cancel: true,
+        }),
+        WorkerEvent::DoneOk {
+            message: "Installed".to_owned(),
+        },
+        WorkerEvent::DoneErr {
+            error: BackendError::Canceled,
+        },
+        WorkerEvent::DoneErr {
+            error: BackendError::Failed("boom".to_owned()),
+        },
+    ];
+    for event in events {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &WorkerFrame { event }).expect("encode event");
+        let mut cursor = buf.as_slice();
+        let decoded: WorkerFrame = read_frame(&mut cursor)
+            .expect("decode event")
+            .expect("present");
+        assert!(matches!(
+            decoded.event,
+            WorkerEvent::Progress(_) | WorkerEvent::DoneOk { .. } | WorkerEvent::DoneErr { .. }
+        ));
+    }
+}
+
+#[test]
+fn rejects_oversized_or_zero_length_frames() {
+    let zero = 0_u32.to_be_bytes();
+    let mut cursor = zero.as_slice();
+    assert!(read_frame::<WorkerFrame>(&mut cursor).is_err());
+
+    let huge = ((MAX_FRAME_BYTES as u32) + 1).to_be_bytes();
+    let mut cursor = huge.as_slice();
+    assert!(read_frame::<WorkerFrame>(&mut cursor).is_err());
+}
+
+#[test]
+fn accept_with_timeout_returns_broken_pipe_when_child_exits_early() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("worker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind");
+    let mut child = Command::new("sh")
+        .args(["-c", "exit 1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn child");
+
+    let err = accept_with_timeout(&listener, &mut child, Duration::from_secs(2))
+        .expect_err("exited child must fail handshake");
+    let _ = child.wait();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn accept_with_timeout_returns_timed_out_when_child_stays_silent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("worker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind");
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn child");
+
+    let err = accept_with_timeout(&listener, &mut child, Duration::from_millis(60))
+        .expect_err("silent child must time out");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn accept_with_timeout_accepts_peer_connection() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("worker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind");
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn child");
+
+    let peer_path = sock_path.clone();
+    let client = thread::spawn(move || {
+        let mut conn = UnixStream::connect(&peer_path).expect("connect");
+        conn.write_all(b"hi").expect("write");
+    });
+
+    let mut stream =
+        accept_with_timeout(&listener, &mut child, Duration::from_secs(2)).expect("accept");
+    let mut buf = [0_u8; 2];
+    stream.read_exact(&mut buf).expect("read");
+    assert_eq!(&buf, b"hi");
+
+    client.join().expect("client thread");
+    let _ = child.kill();
+    let _ = child.wait();
+}
