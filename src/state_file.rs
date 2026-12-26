@@ -1,5 +1,5 @@
 use std::{
-    fs::OpenOptions,
+    fs::{self, File, OpenOptions},
     io::{self, Read},
     path::Path,
 };
@@ -49,7 +49,7 @@ pub(crate) fn read_optional_text(path: &Path) -> Option<String> {
     }
 }
 
-fn read_text_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
+pub(crate) fn open_regular_nonblocking(path: &Path) -> io::Result<(File, fs::Metadata)> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(target_os = "linux")]
@@ -62,6 +62,11 @@ fn read_text_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
             format!("{} is not a regular file", path.display()),
         ));
     }
+    Ok((file, metadata))
+}
+
+pub(crate) fn read_bytes_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let (file, metadata) = open_regular_nonblocking(path)?;
     if metadata.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -78,6 +83,11 @@ fn read_text_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
             format!("{} exceeds {max_bytes} bytes", path.display()),
         ));
     }
+    Ok(bytes)
+}
+
+fn read_text_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let bytes = read_bytes_bounded(path, max_bytes)?;
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 

@@ -1,8 +1,6 @@
-use std::{
-    fs::{self, File},
-    io::Read,
-    path::Path,
-};
+#[cfg(test)]
+use std::fs;
+use std::{io, path::Path};
 
 use meridian_desktop::KeyFile;
 
@@ -10,7 +8,7 @@ use crate::{
     backend::flatpak_dl,
     catalog::media::MAX_DESCRIPTOR_BYTES,
     model::{BackendError, LocalFileKind, LocalPackageInfo},
-    tr,
+    state_file, tr,
 };
 
 pub fn inspect_local_file(path: &Path) -> Result<LocalPackageInfo, BackendError> {
@@ -25,15 +23,7 @@ pub fn inspect_local_file(path: &Path) -> Result<LocalPackageInfo, BackendError>
         Some("rpm") => inspect_native_package(path, LocalFileKind::Rpm),
         Some("deb") => inspect_native_package(path, LocalFileKind::Deb),
         _ => {
-            let meta = fs::metadata(path).map_err(|err| {
-                BackendError::InvalidInput(format!("Cannot open {}: {err}", path.display()))
-            })?;
-            if !meta.is_file() {
-                return Err(BackendError::InvalidInput(format!(
-                    "{} is not a regular file",
-                    path.display()
-                )));
-            }
+            regular_file_size(path)?;
             Err(BackendError::InvalidInput(format!(
                 "Unsupported software file: {}",
                 path.display()
@@ -43,31 +33,16 @@ pub fn inspect_local_file(path: &Path) -> Result<LocalPackageInfo, BackendError>
 }
 
 pub fn read_bounded_descriptor(path: &Path) -> Result<Vec<u8>, BackendError> {
-    let file = File::open(path).map_err(|err| {
-        BackendError::InvalidInput(format!("Cannot open {}: {err}", path.display()))
-    })?;
-    let meta = file.metadata().map_err(|err| {
-        BackendError::InvalidInput(format!("Cannot open {}: {err}", path.display()))
-    })?;
-    if !meta.is_file() {
-        return Err(BackendError::InvalidInput(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_DESCRIPTOR_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|err| {
+    state_file::read_bytes_bounded(path, MAX_DESCRIPTOR_BYTES).map_err(|err| {
+        if err.kind() == io::ErrorKind::InvalidData {
+            BackendError::InvalidInput(format!(
+                "Descriptor file {} exceeds 1 MB limit",
+                path.display()
+            ))
+        } else {
             BackendError::InvalidInput(format!("Cannot read {}: {err}", path.display()))
-        })?;
-    if buf.len() as u64 > MAX_DESCRIPTOR_BYTES {
-        return Err(BackendError::InvalidInput(format!(
-            "Descriptor file {} exceeds 1 MB limit",
-            path.display()
-        )));
-    }
-    Ok(buf)
+        }
+    })
 }
 
 pub fn validate_remote_name(name: &str) -> Result<String, BackendError> {
@@ -214,18 +189,9 @@ fn inspect_native_package(
 }
 
 fn regular_file_size(path: &Path) -> Result<u64, BackendError> {
-    let file = File::open(path).map_err(|err| {
+    let (_, meta) = state_file::open_regular_nonblocking(path).map_err(|err| {
         BackendError::InvalidInput(format!("Cannot open {}: {err}", path.display()))
     })?;
-    let meta = file.metadata().map_err(|err| {
-        BackendError::InvalidInput(format!("Cannot open {}: {err}", path.display()))
-    })?;
-    if !meta.is_file() {
-        return Err(BackendError::InvalidInput(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
     Ok(meta.len())
 }
 
