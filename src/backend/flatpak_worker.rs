@@ -1,7 +1,11 @@
 use std::{
+    fs::{self, File, Permissions},
     io::{self, BufReader, BufWriter, Read, Write},
     net::Shutdown,
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::Path,
     process::{Child, ChildStdout, Command, ExitCode, Stdio},
     sync::{
@@ -10,7 +14,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use libappstream::gio::{self, prelude::CancellableExt};
@@ -24,6 +28,8 @@ use crate::{
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const GRACEFUL_CANCEL_TIMEOUT: Duration = Duration::from_millis(350);
 const WORKER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_millis(100);
+const HANDSHAKE_TOKEN_LEN: usize = 32;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct WorkerFrame {
@@ -199,31 +205,65 @@ fn run_in_process_worker(
     })
 }
 
+fn generate_handshake_token() -> io::Result<[u8; HANDSHAKE_TOKEN_LEN]> {
+    let mut token = [0_u8; HANDSHAKE_TOKEN_LEN];
+    File::open("/dev/urandom")?.read_exact(&mut token)?;
+    Ok(token)
+}
+
+fn constant_time_eq(left: &[u8; HANDSHAKE_TOKEN_LEN], right: &[u8; HANDSHAKE_TOKEN_LEN]) -> bool {
+    let mut diff = 0_u8;
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn bind_worker_socket(
+    runtime_root: &Path,
+) -> io::Result<(tempfile::TempDir, std::path::PathBuf, UnixListener)> {
+    let sock_dir = tempfile::Builder::new()
+        .prefix("agora-fp-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(runtime_root)?;
+    fs::set_permissions(sock_dir.path(), Permissions::from_mode(0o700))?;
+    let sock_path = sock_dir.path().join("worker.sock");
+    let listener = UnixListener::bind(&sock_path)?;
+    fs::set_permissions(&sock_path, Permissions::from_mode(0o600))?;
+    Ok((sock_dir, sock_path, listener))
+}
+
 fn spawn_child_worker(spec: &TransactionSpec) -> io::Result<(Child, UnixStream)> {
     let exe = std::env::current_exe()?;
     let runtime_root = meridian_dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
-    let sock_dir = tempfile::Builder::new()
-        .prefix("agora-fp-")
-        .tempdir_in(runtime_root)?;
-    let sock_path = sock_dir.path().join("worker.sock");
-    let listener = UnixListener::bind(&sock_path)?;
+    let (sock_dir, sock_path, listener) = bind_worker_socket(&runtime_root)?;
+    let token = generate_handshake_token()?;
 
     let mut child = Command::new(exe)
         .arg("--flatpak-worker")
         .arg(&sock_path)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
 
-    let mut stream = match accept_with_timeout(&listener, &mut child, WORKER_CONNECT_TIMEOUT) {
-        Ok(stream) => stream,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-    };
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(&token)
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+
+    let mut stream =
+        match accept_with_timeout(&listener, &mut child, WORKER_CONNECT_TIMEOUT, &token) {
+            Ok(stream) => stream,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
     drop(listener);
     drop(sock_dir);
 
@@ -240,8 +280,24 @@ enum AcceptEvent {
     ChildExited,
 }
 
+fn verify_peer_token(
+    stream: &mut UnixStream,
+    expected_token: &[u8; HANDSHAKE_TOKEN_LEN],
+    remaining: Duration,
+) -> bool {
+    let _ = stream.set_read_timeout(Some(remaining.min(HANDSHAKE_READ_TIMEOUT)));
+    let mut received = [0_u8; HANDSHAKE_TOKEN_LEN];
+    if stream.read_exact(&mut received).is_err() || !constant_time_eq(&received, expected_token) {
+        return false;
+    }
+    let _ = stream.set_read_timeout(None);
+    true
+}
+
 fn spawn_accept_thread(
     listener: UnixListener,
+    expected_token: [u8; HANDSHAKE_TOKEN_LEN],
+    deadline: Instant,
     tx: mpsc::Sender<AcceptEvent>,
     done: Arc<AtomicBool>,
 ) -> io::Result<thread::JoinHandle<()>> {
@@ -249,8 +305,22 @@ fn spawn_accept_thread(
         .name("flatpak-accept".to_owned())
         .spawn(move || {
             let result = loop {
+                if done.load(Ordering::Acquire) {
+                    return;
+                }
                 match listener.accept() {
-                    Ok((stream, _)) => break Ok(stream),
+                    Ok((mut stream, _)) => {
+                        if done.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            return;
+                        }
+                        if verify_peer_token(&mut stream, &expected_token, remaining) {
+                            break Ok(stream);
+                        }
+                    }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                     Err(err) => break Err(err),
                 }
@@ -289,6 +359,7 @@ fn accept_with_timeout(
     listener: &UnixListener,
     child: &mut Child,
     timeout: Duration,
+    expected_token: &[u8; HANDSHAKE_TOKEN_LEN],
 ) -> io::Result<UnixStream> {
     if child.try_wait()?.is_some() {
         return Err(io::Error::new(
@@ -297,6 +368,7 @@ fn accept_with_timeout(
         ));
     }
 
+    let deadline = Instant::now() + timeout;
     let sock_path = listener
         .local_addr()
         .ok()
@@ -307,7 +379,13 @@ fn accept_with_timeout(
     if let Some(stdout) = child.stdout.take() {
         spawn_exit_watcher(stdout, tx.clone(), Arc::clone(&done))?;
     }
-    let accept_thread = spawn_accept_thread(accept_listener, tx, Arc::clone(&done))?;
+    let accept_thread = spawn_accept_thread(
+        accept_listener,
+        *expected_token,
+        deadline,
+        tx,
+        Arc::clone(&done),
+    )?;
 
     let (outcome, needs_wake) = match rx.recv_timeout(timeout) {
         Ok(AcceptEvent::Connected(result)) => (result, false),
@@ -381,6 +459,11 @@ fn read_worker_stream(
 }
 
 pub fn run_worker_on_socket(socket_path: &Path) -> ExitCode {
+    let mut token = [0_u8; HANDSHAKE_TOKEN_LEN];
+    if let Err(error) = io::stdin().read_exact(&mut token) {
+        tracing::error!("flatpak worker failed to read handshake token: {error}");
+        return ExitCode::FAILURE;
+    }
     let mut stream = match UnixStream::connect(socket_path) {
         Ok(stream) => stream,
         Err(error) => {
@@ -388,6 +471,10 @@ pub fn run_worker_on_socket(socket_path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = stream.write_all(&token).and_then(|()| stream.flush()) {
+        tracing::error!("flatpak worker failed to send handshake token: {error}");
+        return ExitCode::FAILURE;
+    }
     let spec: TransactionSpec = match read_frame(&mut stream) {
         Ok(Some(spec)) => spec,
         Ok(None) => return ExitCode::FAILURE,
