@@ -15,9 +15,10 @@ use libappstream::{
     gio,
     glib::{
         self,
+        error::ErrorDomain,
         ffi::{GError, GFALSE, GTRUE, gboolean, gpointer},
         gobject_ffi::{GClosure, GObject, g_object_unref, g_signal_connect_data},
-        translate::ToGlibPtr,
+        translate::{IntoGlib, ToGlibPtr},
     },
 };
 
@@ -350,6 +351,13 @@ unsafe extern "C" fn op_done_trampoline(
     });
 }
 
+pub(super) const fn should_continue_on_operation_error(
+    continue_on_error: bool,
+    is_cancelled: bool,
+) -> bool {
+    continue_on_error && !is_cancelled
+}
+
 unsafe extern "C" fn op_error_trampoline(
     _tx: *mut FlatpakTransaction,
     _op: *mut FlatpakTransactionOperation,
@@ -358,20 +366,25 @@ unsafe extern "C" fn op_error_trampoline(
     data: gpointer,
 ) -> gboolean {
     let cont = catch_unwind(|| {
-        // SAFETY: data is the ErrorData pointer registered with this signal; error is checked non-null before reading its message.
-        let (state, msg) = unsafe {
+        // SAFETY: data is the ErrorData pointer registered with this signal; error is checked non-null before reading its fields.
+        let (state, msg, is_cancelled) = unsafe {
             let state = &*data.cast::<ErrorData>();
-            let msg = if error.is_null() {
-                "Flatpak operation failed".to_owned()
+            if error.is_null() {
+                (state, "Flatpak operation failed".to_owned(), false)
             } else {
-                peek_gstring((*error).message)
-                    .unwrap_or_else(|| "Flatpak operation failed".to_owned())
-            };
-            (state, msg)
+                let cancelled = (*error).domain == gio::IOErrorEnum::domain().into_glib()
+                    && (*error).code == gio::IOErrorEnum::Cancelled.into_glib();
+                let msg = peek_gstring((*error).message)
+                    .unwrap_or_else(|| "Flatpak operation failed".to_owned());
+                (state, msg, cancelled)
+            }
         };
+        if is_cancelled {
+            return should_continue_on_operation_error(state.continue_on_error, true);
+        }
         tracing::warn!("flatpak transaction operation error: {msg}");
         (state.on_operation_error)(msg);
-        state.continue_on_error
+        should_continue_on_operation_error(state.continue_on_error, false)
     })
     .unwrap_or(false);
     gbool(cont)

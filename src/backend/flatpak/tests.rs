@@ -63,3 +63,29 @@ fn preserves_latest_commit_on_flatpak_pending_update() {
     let empty = pending_update_from_ref(FlatpakScope::User, empty_commit_info, None);
     assert_eq!(empty.latest_commit, None);
 }
+
+#[test]
+fn remove_dir_all_writable_cleans_readonly_subdirs_without_following_symlinks() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let external = root.path().join("external");
+    fs::create_dir_all(&external).expect("create external");
+    fs::write(external.join("keep.txt"), b"stay").expect("write keep");
+
+    let app_dir = root.path().join("org.example.App");
+    let nested = app_dir.join("cache/readonly");
+    fs::create_dir_all(&nested).expect("create nested");
+    fs::write(nested.join("entry.dat"), b"data").expect("write entry");
+    std::os::unix::fs::symlink(&external, app_dir.join("link-out")).expect("symlink");
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o555)).expect("chmod nested");
+    fs::set_permissions(app_dir.join("cache"), fs::Permissions::from_mode(0o555))
+        .expect("chmod cache");
+
+    remove_dir_all_writable(&app_dir).expect("remove readonly tree");
+    assert!(!app_dir.exists());
+    assert!(
+        external.join("keep.txt").exists(),
+        "symlink target outside app data must stay untouched"
+    );
+}
