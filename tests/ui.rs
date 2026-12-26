@@ -934,3 +934,54 @@ fn disabling_system_packages_or_filtering_to_flatpak_clears_search_spinner() {
     assert!(!driver.shows("Searching system packages…"));
     assert!(driver.shows("No Matching Software"));
 }
+
+#[test]
+fn caching_app_icon_patches_only_affected_category_slices() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+    let app_id = AppId("org.blender.Blender".to_owned());
+    let (touched_cat, untouched_cat) = driver.with(|app| {
+        let blender = app.app_by_id(&app_id).expect("blender present");
+        let touched = blender.categories[0];
+        let untouched = agora::model::Category::ALL
+            .into_iter()
+            .find(|cat| {
+                !blender.categories.contains(cat)
+                    && !app
+                        .apps_in_category(*cat, agora::model::SourceFilter::All)
+                        .is_empty()
+            })
+            .expect("an unrelated populated category exists");
+        (touched, untouched)
+    });
+
+    let before_untouched =
+        driver.with(|app| app.apps_in_category(untouched_cat, agora::model::SourceFilter::All));
+    let before_touched =
+        driver.with(|app| app.apps_in_category(touched_cat, agora::model::SourceFilter::All));
+    let icon_path = PathBuf::from("/tmp/blender-cached-icon.png");
+
+    driver.send(Message::Backend(BackendEvent::MediaCached {
+        app_id: app_id.clone(),
+        screenshot_index: None,
+        full_resolution: false,
+        path: icon_path.clone(),
+    }));
+
+    driver.with(|app| {
+        let after_untouched = app.apps_in_category(untouched_cat, agora::model::SourceFilter::All);
+        let after_touched = app.apps_in_category(touched_cat, agora::model::SourceFilter::All);
+        assert!(
+            Arc::ptr_eq(&before_untouched, &after_untouched),
+            "caching an icon must not rebuild unrelated category slices"
+        );
+        assert!(
+            !Arc::ptr_eq(&before_touched, &after_touched),
+            "caching an icon must patch the affected category slice"
+        );
+        let updated = after_touched
+            .iter()
+            .find(|entry| entry.id == app_id)
+            .expect("blender still in category");
+        assert_eq!(updated.icon, agora::model::IconSource::LocalFile(icon_path));
+    });
+}

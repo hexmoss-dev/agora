@@ -1,11 +1,14 @@
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use meridian_style::DIM;
 use meridian_toolkit::prelude::*;
 
 use crate::{
     app::{Agora, Message},
-    model::{ActiveJob, AppEntry, FlatpakScope, SourceFilter, SourceKind, SystemPackage},
+    model::{
+        ActiveJob, AppEntry, FlatpakScope, MAX_SEARCH_SYSTEM_PACKAGES, SourceFilter, SourceKind,
+        SystemPackage,
+    },
     tr,
     ui::widgets::{
         app_icon_view, boxed_lazy_list, job_progress_row, source_filter_bar, source_kind_label,
@@ -14,31 +17,88 @@ use crate::{
 
 const LAZY_LIST_THRESHOLD: usize = 24;
 
+struct SearchMemoKey {
+    search_rev: u64,
+    jobs_rev: u64,
+    filter: SourceFilter,
+    flatpak_available: bool,
+    native_available: bool,
+    show_system_packages: bool,
+    system_search_loading: bool,
+    preferred: SourceKind,
+    preferred_scope: FlatpakScope,
+    network_online: bool,
+    matched_apps: Arc<[Arc<AppEntry>]>,
+    system_packages: Arc<[SystemPackage]>,
+    active_jobs: Arc<[ActiveJob]>,
+}
+
+impl PartialEq for SearchMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.search_rev == other.search_rev
+            && self.jobs_rev == other.jobs_rev
+            && self.filter == other.filter
+            && self.flatpak_available == other.flatpak_available
+            && self.native_available == other.native_available
+            && self.show_system_packages == other.show_system_packages
+            && self.system_search_loading == other.system_search_loading
+            && self.preferred == other.preferred
+            && self.preferred_scope == other.preferred_scope
+            && self.network_online == other.network_online
+    }
+}
+
 pub fn view(app: &Agora) -> View<Message> {
-    let matched_apps: Vec<&Arc<AppEntry>> = app
-        .matching_app_indices()
-        .iter()
-        .filter_map(|&index| app.apps.get(index))
-        .collect();
-    let system_packages = app.filtered_system_packages();
-    let preferred = SourceKind::from(app.prefs.preferred_source);
-    let preferred_scope = FlatpakScope::from(app.prefs.flatpak_scope);
-    let show_source_badge = app.has_multiple_sources();
+    memo(
+        SearchMemoKey {
+            search_rev: app.search_rev(),
+            jobs_rev: app.jobs_rev(),
+            filter: app.search_filter,
+            flatpak_available: app.flatpak_availability.is_available(),
+            native_available: app.native_availability.is_available(),
+            show_system_packages: app.prefs.show_system_packages,
+            system_search_loading: app.system_search_loading,
+            preferred: SourceKind::from(app.prefs.preferred_source),
+            preferred_scope: FlatpakScope::from(app.prefs.flatpak_scope),
+            network_online: app.network_online,
+            matched_apps: app.matched_apps_arc(),
+            system_packages: app.system_search_results_arc(),
+            active_jobs: app.active_jobs_arc(),
+        },
+        build_search_view,
+    )
+}
+
+fn build_search_view(data: &SearchMemoKey) -> View<Message> {
+    let show_source_badge = data.flatpak_available && data.native_available;
+    let system_packages: Vec<&SystemPackage> = if !data.show_system_packages
+        || !data.native_available
+        || data.filter == SourceFilter::Flatpak
+    {
+        Vec::new()
+    } else {
+        let filter_installed = data.filter == SourceFilter::Installed;
+        data.system_packages
+            .iter()
+            .filter(|pkg| !filter_installed || pkg.installed)
+            .take(MAX_SEARCH_SYSTEM_PACKAGES)
+            .collect()
+    };
 
     let mut page_sections: Vec<View<Message>> = vec![source_filter_bar(
-        app.search_filter,
-        app.flatpak_availability.is_available(),
-        app.native_availability.is_available(),
+        data.filter,
+        data.flatpak_available,
+        data.native_available,
         true,
         Message::SetSearchFilter,
     )];
 
-    let system_loading = app.system_search_loading
-        && app.prefs.show_system_packages
-        && app.native_availability.is_available()
-        && app.search_filter != SourceFilter::Flatpak;
+    let system_loading = data.system_search_loading
+        && data.show_system_packages
+        && data.native_available
+        && data.filter != SourceFilter::Flatpak;
 
-    if matched_apps.is_empty() && system_packages.is_empty() && !system_loading {
+    if data.matched_apps.is_empty() && system_packages.is_empty() && !system_loading {
         let empty_view = empty_state("system-search-symbolic", tr!("empty-search-title"))
             .description(tr!("empty-search-body"))
             .action(tr!("action-clear-search"), Message::ClearSearch);
@@ -51,11 +111,11 @@ pub fn view(app: &Agora) -> View<Message> {
             .into();
     }
 
-    if !matched_apps.is_empty() {
+    if !data.matched_apps.is_empty() {
         page_sections.push(apps_section(
-            &matched_apps,
-            preferred,
-            preferred_scope,
+            &data.matched_apps,
+            data.preferred,
+            data.preferred_scope,
             show_source_badge,
         ));
     }
@@ -69,7 +129,11 @@ pub fn view(app: &Agora) -> View<Message> {
                 .into(),
         );
     } else if !system_packages.is_empty() {
-        page_sections.push(system_packages_section(app, &system_packages));
+        page_sections.push(system_packages_section(
+            &data.active_jobs,
+            data.network_online,
+            &system_packages,
+        ));
     }
 
     sections(page_sections)
@@ -81,14 +145,13 @@ pub fn view(app: &Agora) -> View<Message> {
 }
 
 fn apps_section(
-    matched_apps: &[&Arc<AppEntry>],
+    matched_apps: &Arc<[Arc<AppEntry>]>,
     preferred: SourceKind,
     preferred_scope: FlatpakScope,
     show_source_badge: bool,
 ) -> View<Message> {
     if matched_apps.len() > LAZY_LIST_THRESHOLD {
-        let owned: Rc<Vec<Arc<AppEntry>>> =
-            Rc::new(matched_apps.iter().map(|entry| Arc::clone(entry)).collect());
+        let owned = Arc::clone(matched_apps);
         let count = owned.len();
         let list = boxed_lazy_list(count, 62.0, move |index| {
             search_app_row(&owned[index], preferred, preferred_scope, show_source_badge)
@@ -124,18 +187,31 @@ fn search_app_row(
     row_view.into()
 }
 
-fn system_packages_section(app: &Agora, system_packages: &[&SystemPackage]) -> View<Message> {
-    let online = app.network_online;
+fn system_packages_section(
+    active_jobs: &[ActiveJob],
+    online: bool,
+    system_packages: &[&SystemPackage],
+) -> View<Message> {
+    let jobs_by_target: HashMap<&str, &ActiveJob> = active_jobs
+        .iter()
+        .map(|job| (job.target_key.as_str(), job))
+        .collect();
     if system_packages.len() > LAZY_LIST_THRESHOLD {
-        let owned: Rc<Vec<(SystemPackage, Option<ActiveJob>)>> = Rc::new(
-            system_packages
-                .iter()
-                .map(|pkg| {
-                    let job = app.job_for_target(&pkg.origin_key().stable_id()).cloned();
-                    ((*pkg).clone(), job)
-                })
-                .collect(),
-        );
+        let owned: Arc<[(SystemPackage, Option<ActiveJob>)]> = system_packages
+            .iter()
+            .map(|pkg| {
+                let job = if jobs_by_target.is_empty() {
+                    None
+                } else {
+                    jobs_by_target
+                        .get(pkg.origin_key().stable_id().as_str())
+                        .copied()
+                        .cloned()
+                };
+                ((*pkg).clone(), job)
+            })
+            .collect::<Vec<_>>()
+            .into();
         let count = owned.len();
         let list = boxed_lazy_list(count, 58.0, move |index| {
             let (pkg, job) = &owned[index];
@@ -149,7 +225,13 @@ fn system_packages_section(app: &Agora, system_packages: &[&SystemPackage]) -> V
     let rows: Vec<View<Message>> = system_packages
         .iter()
         .map(|pkg| {
-            let job = app.job_for_target(&pkg.origin_key().stable_id());
+            let job = if jobs_by_target.is_empty() {
+                None
+            } else {
+                jobs_by_target
+                    .get(pkg.origin_key().stable_id().as_str())
+                    .copied()
+            };
             system_package_row(pkg, job, online)
         })
         .collect();

@@ -41,15 +41,16 @@ pub(super) fn compute_matching_apps(
         .filter(|(_, (entry, _))| entry.matches_filter(filter))
         .filter_map(|(idx, (_, doc))| Some((doc_rank(doc, &needle)?, idx)))
         .collect();
-    scored.sort_by(|a, b| {
+    let cmp = |a: &(u8, usize), b: &(u8, usize)| {
         a.0.cmp(&b.0)
             .then_with(|| apps[a.1].name.cmp(&apps[b.1].name))
-    });
-    scored
-        .into_iter()
-        .take(MAX_SEARCH_APPS)
-        .map(|(_, idx)| idx)
-        .collect()
+    };
+    if scored.len() > MAX_SEARCH_APPS {
+        scored.select_nth_unstable_by(MAX_SEARCH_APPS, cmp);
+        scored.truncate(MAX_SEARCH_APPS);
+    }
+    scored.sort_by(cmp);
+    scored.into_iter().map(|(_, idx)| idx).collect()
 }
 
 fn doc_rank(doc: &SearchDoc, needle: &str) -> Option<u8> {

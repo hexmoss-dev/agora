@@ -280,7 +280,7 @@ impl Agora {
                 {
                     job.phase = JobPhase::Canceling;
                     job.allow_cancel = false;
-                    self.jobs_rev = self.jobs_rev.wrapping_add(1);
+                    self.refresh_active_jobs_cache();
                     self.backend.send(BackendCommand::CancelJob { job_id });
                 }
                 None

@@ -22,7 +22,7 @@ struct UpdatesMemoKey {
     offline_prepared: bool,
     last_checked_epoch: Option<i64>,
     updates: Arc<[PendingUpdate]>,
-    active_jobs: Vec<ActiveJob>,
+    active_jobs: Arc<[ActiveJob]>,
 }
 
 impl PartialEq for UpdatesMemoKey {
@@ -40,7 +40,6 @@ impl PartialEq for UpdatesMemoKey {
 }
 
 pub fn view(app: &Agora, cx: &Context) -> View<Message> {
-    let active_jobs: Vec<ActiveJob> = app.active_jobs_sorted().into_iter().cloned().collect();
     let key = UpdatesMemoKey {
         updates_rev: app.updates_rev(),
         jobs_rev: app.jobs_rev(),
@@ -52,7 +51,7 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         offline_prepared: matches!(app.offline_state, OfflineUpdateState::Prepared { .. }),
         last_checked_epoch: app.last_checked_epoch,
         updates: Arc::clone(&app.updates),
-        active_jobs,
+        active_jobs: app.active_jobs_arc(),
     };
     memo(key, build_updates_view)
 }
