@@ -280,7 +280,9 @@ impl Resolver for SafeResolver {
 fn is_blocked_host(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(domain) => {
-            domain.eq_ignore_ascii_case("localhost")
+            let domain = domain.trim_end_matches('.');
+            domain.is_empty()
+                || domain.eq_ignore_ascii_case("localhost")
                 || domain.rsplit_once('.').is_some_and(|(_, tld)| {
                     tld.eq_ignore_ascii_case("localhost") || tld.eq_ignore_ascii_case("local")
                 })
@@ -302,7 +304,8 @@ fn is_private_v4(ip: Ipv4Addr) -> bool {
     let is_cgnat = a == 100 && (64..=127).contains(&b);
     let is_benchmark = a == 198 && matches!(b, 18 | 19);
     let is_reserved = a >= 240;
-    ip.is_private()
+    a == 0
+        || ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_unspecified()
@@ -327,11 +330,23 @@ fn is_private_v6(ip: Ipv6Addr) -> bool {
         );
         return is_private_v4(compat);
     }
+    let is_nat64_well_known = segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0];
+    let is_nat64_local = segments[..3] == [0x0064, 0xff9b, 0x0001];
+    let is_6to4 = segments[0] == 0x2002;
+    let is_teredo = segments[0] == 0x2001 && segments[1] == 0x0000;
+    let is_discard = segments[..4] == [0x0100, 0, 0, 0];
+    let is_documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         || (segments[0] & 0xfe00) == 0xfc00
         || (segments[0] & 0xffc0) == 0xfe80
+        || is_nat64_well_known
+        || is_nat64_local
+        || is_6to4
+        || is_teredo
+        || is_discard
+        || is_documentation
 }
 
 fn url_digest(url: &Url) -> String {
@@ -410,8 +425,65 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
+#[cfg(target_os = "linux")]
+const LINUX_O_NONBLOCK: i32 = {
+    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    {
+        0x0080
+    }
+    #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+    {
+        0x4000
+    }
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    {
+        0o4000
+    }
+};
+
+#[cfg(target_os = "linux")]
+const LINUX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))]
+    {
+        0o100_000
+    }
+    #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+    {
+        0x20000
+    }
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    {
+        0o400_000
+    }
+};
+
 fn touch_mtime(path: &Path) {
-    if let Ok(file) = fs::OpenOptions::new().write(true).open(path)
+    let mut open = fs::OpenOptions::new();
+    open.write(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.custom_flags(LINUX_O_NONBLOCK | LINUX_O_NOFOLLOW);
+    }
+    if let Ok(file) = open.open(path)
+        && file.metadata().is_ok_and(|meta| meta.is_file())
         && let Err(error) = file.set_modified(SystemTime::now())
     {
         tracing::debug!("could not update mtime for {}: {error}", path.display());
