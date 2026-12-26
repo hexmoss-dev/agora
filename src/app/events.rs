@@ -87,8 +87,8 @@ impl Agora {
         self.rebuild_catalog_views();
         self.search_index = build_search_index(&self.apps);
         self.refresh_matched_apps();
-        self.runtimes = snapshot.runtimes;
-        self.updates = snapshot.updates;
+        self.runtimes = Arc::from(snapshot.runtimes);
+        self.updates = Arc::from(snapshot.updates);
         self.repos = snapshot.repos;
         self.native_availability = snapshot.native_availability;
         self.flatpak_availability = snapshot.flatpak_availability;
@@ -169,14 +169,14 @@ impl Agora {
             } => {
                 self.checking_updates = false;
                 self.updates_check_failed = false;
-                self.updates = updates;
+                self.updates = Arc::from(updates);
                 self.offline_state = offline_state;
                 self.reconcile_offline_notification(false);
                 self.last_checked_epoch = Some(last_checked_epoch);
                 self.updates_rev = self.updates_rev.wrapping_add(1);
             }
             BackendEvent::RuntimesUpdated(runtimes) => {
-                self.runtimes = runtimes;
+                self.runtimes = Arc::from(runtimes);
                 self.runtimes_rev = self.runtimes_rev.wrapping_add(1);
             }
             BackendEvent::SystemSearchResults {

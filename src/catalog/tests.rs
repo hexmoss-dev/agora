@@ -285,3 +285,69 @@ fn canonical_first_record_registers_aliases_for_orphan_flatpaks_and_reconciles_n
             if repo == "copr:copr.fedorainfracloud.org:sachesi:meridian"
     ));
 }
+
+#[test]
+fn reconcile_installed_state_merges_case_insensitive_flatpak_and_deduplicates_orphans() {
+    let mut apps = merge_catalog(
+        vec![sample_record("org.example.Demo", false)],
+        &[],
+        &[],
+        &HashMap::new(),
+        true,
+        true,
+    );
+    let installed_fp = vec![
+        FlatpakInstalledState {
+            app_id: AppId("ORG.EXAMPLE.DEMO".to_owned()),
+            name: "Demo".to_owned(),
+            summary: String::new(),
+            scope: FlatpakScope::User,
+            remote: "flathub".to_owned(),
+            ref_name: "app/org.example.Demo/x86_64/stable".to_owned(),
+            branch: "stable".to_owned(),
+            version: Some("3.0".to_owned()),
+            installed_size: 2048,
+            eol: None,
+            permissions: None,
+        },
+        FlatpakInstalledState {
+            app_id: AppId("org.example.Orphan".to_owned()),
+            name: "Orphan".to_owned(),
+            summary: String::new(),
+            scope: FlatpakScope::User,
+            remote: "flathub".to_owned(),
+            ref_name: "app/org.example.Orphan/x86_64/stable".to_owned(),
+            branch: "stable".to_owned(),
+            version: Some("1.0".to_owned()),
+            installed_size: 1024,
+            eol: None,
+            permissions: None,
+        },
+        FlatpakInstalledState {
+            app_id: AppId("org.example.orphan".to_owned()),
+            name: "Orphan".to_owned(),
+            summary: String::new(),
+            scope: FlatpakScope::System,
+            remote: "flathub".to_owned(),
+            ref_name: "app/org.example.orphan/x86_64/stable".to_owned(),
+            branch: "stable".to_owned(),
+            version: Some("1.0".to_owned()),
+            installed_size: 1024,
+            eol: None,
+            permissions: None,
+        },
+    ];
+    reconcile_installed_state(&mut apps, &installed_fp, &HashMap::new(), true);
+    assert_eq!(apps.len(), 2);
+    let demo = apps
+        .iter()
+        .find(|entry| entry.id.as_str() == "org.example.Demo")
+        .expect("demo merged");
+    assert_eq!(demo.origins.len(), 2);
+    assert!(demo.is_installed());
+    let orphan = apps
+        .iter()
+        .find(|entry| entry.id.as_str() == "org.example.Orphan")
+        .expect("orphan appended once");
+    assert_eq!(orphan.origins.len(), 2);
+}

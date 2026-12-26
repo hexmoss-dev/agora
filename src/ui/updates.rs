@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use meridian_style::DIM;
 use meridian_toolkit::{paint, prelude::*};
@@ -21,7 +21,7 @@ struct UpdatesMemoKey {
     clock_24h: bool,
     offline_prepared: bool,
     last_checked_epoch: Option<i64>,
-    updates: Vec<PendingUpdate>,
+    updates: Arc<[PendingUpdate]>,
     active_jobs: Vec<ActiveJob>,
 }
 
@@ -51,7 +51,7 @@ pub fn view(app: &Agora, cx: &Context) -> View<Message> {
         clock_24h: cx.clock_24h(),
         offline_prepared: matches!(app.offline_state, OfflineUpdateState::Prepared { .. }),
         last_checked_epoch: app.last_checked_epoch,
-        updates: app.updates.clone(),
+        updates: Arc::clone(&app.updates),
         active_jobs,
     };
     memo(key, build_updates_view)

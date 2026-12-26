@@ -875,3 +875,27 @@ fn remove_unused_runtimes_requires_confirmation_and_escape_cancels() {
     });
     assert!(driver.with(|app| matches!(app.modal(), ActiveModal::None)));
 }
+
+#[test]
+fn filtered_category_apps_reuses_cached_arc_without_reallocating() {
+    let (driver, _dir) = start_driver(FakeConfig::default());
+    driver.with(|app| {
+        let category = app
+            .categories_with_apps()
+            .first()
+            .expect("at least one populated category")
+            .0;
+        for filter in [
+            agora::model::SourceFilter::All,
+            agora::model::SourceFilter::Flatpak,
+            agora::model::SourceFilter::Native,
+        ] {
+            let first = app.apps_in_category(category, filter);
+            let second = app.apps_in_category(category, filter);
+            assert!(
+                std::sync::Arc::ptr_eq(&first, &second),
+                "apps_in_category({category:?}, {filter:?}) must return a cached Arc slice"
+            );
+        }
+    });
+}

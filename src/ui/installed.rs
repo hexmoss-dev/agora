@@ -34,7 +34,7 @@ impl PartialEq for InstalledAppsKey {
 struct RuntimesKey {
     runtimes_rev: u64,
     removing_unused: bool,
-    runtimes: Vec<RuntimeEntry>,
+    runtimes: Arc<[RuntimeEntry]>,
 }
 
 impl PartialEq for RuntimesKey {
@@ -86,7 +86,7 @@ pub fn view(app: &Agora) -> View<Message> {
             RuntimesKey {
                 runtimes_rev: app.runtimes_rev(),
                 removing_unused: app.is_removing_unused(),
-                runtimes: app.runtimes.clone(),
+                runtimes: Arc::clone(&app.runtimes),
             },
             build_runtimes_section,
         ));
@@ -235,7 +235,7 @@ fn build_runtimes_section(data: &RuntimesKey) -> View<Message> {
         rows.push(cleanup_row.into());
     }
 
-    for runtime in &data.runtimes {
+    for runtime in data.runtimes.iter() {
         let kind_label = if runtime.is_addon {
             tr!("runtime-kind-addon")
         } else {
