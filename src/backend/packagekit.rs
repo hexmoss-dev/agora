@@ -11,6 +11,7 @@ use std::{
     },
 };
 
+use futures_util::StreamExt;
 use meridian_loop::bus;
 use zbus::{Connection, zvariant::OwnedObjectPath};
 
@@ -592,6 +593,17 @@ impl PackageKitClient {
             .map_err(|err| BackendError::Failed(err.to_string()))?;
         let path_str = tx_path.as_str().to_owned();
 
+        let mut owners = std::pin::pin!(
+            bus::owners(&self.bus, PK_SERVICE)
+                .await
+                .map_err(|err| BackendError::Failed(err.to_string()))?
+        );
+        let initial_owner = owners
+            .next()
+            .await
+            .flatten()
+            .ok_or_else(|| BackendError::Unavailable("PackageKit is unavailable".to_owned()))?;
+
         if let Some(sender) = tx_path_out {
             let _ = sender.try_send(path_str.clone());
         }
@@ -639,7 +651,7 @@ impl PackageKitClient {
 
         invoke(self.bus.clone(), path_str).await?;
 
-        collect_tx_signals(tx_signals, prop_signals, progress).await
+        collect_tx_signals(tx_signals, prop_signals, owners, &initial_owner, progress).await
     }
 }
 

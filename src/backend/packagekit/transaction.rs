@@ -42,23 +42,35 @@ pub(super) struct UpdateDetailRecord {
 pub(super) async fn collect_tx_signals(
     tx_signals: impl futures_util::Stream<Item = zbus::Message>,
     prop_signals: impl futures_util::Stream<Item = zbus::Message>,
+    owners: impl futures_util::Stream<Item = Option<String>>,
+    initial_owner: &str,
     progress: Option<ProgressContext>,
 ) -> Result<TxOutcome, BackendError> {
     let mut tx_signals = pin!(tx_signals);
     let mut prop_signals = pin!(prop_signals);
+    let mut owners = pin!(owners);
     let mut outcome = TxOutcome::default();
     let mut pct: Option<f32> = None;
     let mut allow_cancel = true;
     let mut phase = JobPhase::Downloading;
 
     loop {
-        match futures_util::future::select(tx_signals.next(), prop_signals.next()).await {
-            Either::Left((Some(msg), _)) => {
+        let signal_fut = futures_util::future::select(tx_signals.next(), prop_signals.next());
+        match futures_util::future::select(owners.next(), signal_fut).await {
+            Either::Left((owner_update, _)) => match owner_update {
+                Some(Some(next)) if next == initial_owner => {}
+                _ => {
+                    return Err(BackendError::Unavailable(
+                        "PackageKit exited during transaction".to_owned(),
+                    ));
+                }
+            },
+            Either::Right((Either::Left((Some(msg), _)), _)) => {
                 if handle_tx_signal(&msg, &mut outcome) {
                     break;
                 }
             }
-            Either::Right((Some(msg), _)) => {
+            Either::Right((Either::Right((Some(msg), _)), _)) => {
                 apply_tx_property_change(
                     &msg,
                     &mut pct,
@@ -67,7 +79,7 @@ pub(super) async fn collect_tx_signals(
                     progress.as_ref(),
                 );
             }
-            Either::Left((None, _)) | Either::Right((None, _)) => break,
+            Either::Right((Either::Left((None, _)) | Either::Right((None, _)), _)) => break,
         }
     }
 
