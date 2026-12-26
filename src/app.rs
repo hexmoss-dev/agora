@@ -48,7 +48,7 @@ pub struct Agora {
     apps_by_id: HashMap<AppId, usize>,
     featured_apps: Arc<[Arc<AppEntry>]>,
     category_counts: Arc<[(Category, usize)]>,
-    category_apps: [Arc<[Arc<AppEntry>]>; Category::ALL.len()],
+    category_apps: [launch::CategorySlices; Category::ALL.len()],
     more_apps: Arc<[Arc<AppEntry>]>,
     installed_apps: Arc<[Arc<AppEntry>]>,
     search_index: Vec<launch::SearchDoc>,
@@ -58,8 +58,8 @@ pub struct Agora {
     updates_rev: u64,
     permissions_rev: u64,
     jobs_rev: u64,
-    pub(crate) runtimes: Vec<RuntimeEntry>,
-    pub(crate) updates: Vec<PendingUpdate>,
+    pub(crate) runtimes: Arc<[RuntimeEntry]>,
+    pub(crate) updates: Arc<[PendingUpdate]>,
     pub(crate) repos: Vec<RepoSource>,
     pub(crate) system_search_results: Vec<SystemPackage>,
     pub(crate) system_search_loading: bool,
@@ -114,7 +114,7 @@ impl Agora {
             apps_by_id: HashMap::new(),
             featured_apps: Arc::from([]),
             category_counts: Arc::from([]),
-            category_apps: std::array::from_fn(|_| Arc::from([])),
+            category_apps: std::array::from_fn(|_| launch::CategorySlices::default()),
             more_apps: Arc::from([]),
             installed_apps: Arc::from([]),
             search_index: Vec::new(),
@@ -124,8 +124,8 @@ impl Agora {
             updates_rev: 0,
             permissions_rev: 0,
             jobs_rev: 0,
-            runtimes: Vec::new(),
-            updates: Vec::new(),
+            runtimes: Arc::from([]),
+            updates: Arc::from([]),
             repos: Vec::new(),
             system_search_results: Vec::new(),
             system_search_loading: false,
@@ -335,15 +335,19 @@ impl Agora {
         let Some(pos) = Category::ALL.iter().position(|item| *item == category) else {
             return Arc::from([]);
         };
-        if filter == SourceFilter::All {
-            return Arc::clone(&self.category_apps[pos]);
+        let slices = &self.category_apps[pos];
+        match filter {
+            SourceFilter::All => Arc::clone(&slices.all),
+            SourceFilter::Flatpak => Arc::clone(&slices.flatpak),
+            SourceFilter::Native => Arc::clone(&slices.native),
+            SourceFilter::Installed => slices
+                .all
+                .iter()
+                .filter(|entry| entry.matches_filter(filter))
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
         }
-        self.category_apps[pos]
-            .iter()
-            .filter(|entry| entry.matches_filter(filter))
-            .cloned()
-            .collect::<Vec<_>>()
-            .into()
     }
 
     fn open_app(&mut self, app_id: &AppId) {

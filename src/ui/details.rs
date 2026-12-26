@@ -12,6 +12,18 @@ use crate::{
     ui::widgets::{app_icon_view, inline_job_bar, permission_row},
 };
 
+struct DescriptionMemoKey {
+    catalog_rev: u64,
+    app_id: AppId,
+    entry: Arc<AppEntry>,
+}
+
+impl PartialEq for DescriptionMemoKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.catalog_rev == other.catalog_rev && self.app_id == other.app_id
+    }
+}
+
 struct PermissionsMemoKey {
     app_id: AppId,
     origin_key: OriginKey,
@@ -85,7 +97,11 @@ pub fn page(
 
     if !entry.description_markup.trim().is_empty() {
         let rich = memo(
-            entry.description_markup.clone(),
+            DescriptionMemoKey {
+                catalog_rev: app.catalog_rev(),
+                app_id: entry.id.clone(),
+                entry: Arc::clone(&entry_arc),
+            },
             build_description_rich_text,
         );
         let desc_section = section(tr!("details-description")).content(
@@ -527,10 +543,7 @@ fn releases_section(entry: &AppEntry) -> View<Message> {
                 Some(date) => format!("{} · {date}", release.version),
                 None => release.version.clone(),
             };
-            let note = release
-                .description_markup
-                .as_ref()
-                .map(|markup| memo(markup.clone(), build_description_rich_text));
+            let note = release.description_markup.as_deref().map(render_markup);
             let content = col![label(title).font(Font::HEADING), ..note,]
                 .spacing(4.0)
                 .margin(Insets::xy(14.0, 10.0));
@@ -602,13 +615,13 @@ pub fn lightbox_view(app: &Agora, app_id: &AppId, index: usize) -> Option<View<M
     Some(box_view.into())
 }
 
-#[expect(
-    clippy::ptr_arg,
-    reason = "meridian_toolkit::memo requires fn(&D) -> View<M> where D is String"
-)]
-fn build_description_rich_text(markup: &String) -> View<Message> {
+fn render_markup(markup: &str) -> View<Message> {
     let blocks = parse_appstream_markup(markup);
     render_rich_text(&blocks, Message::OpenExternalUrl)
+}
+
+fn build_description_rich_text(data: &DescriptionMemoKey) -> View<Message> {
+    render_markup(&data.entry.description_markup)
 }
 
 fn loading_placeholder(caption: Option<String>) -> View<Message> {

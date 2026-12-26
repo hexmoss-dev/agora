@@ -91,19 +91,54 @@ pub(super) fn compute_category_counts(apps: &[Arc<AppEntry>]) -> Arc<[(Category,
         .into()
 }
 
+pub(super) struct CategorySlices {
+    pub(super) all: Arc<[Arc<AppEntry>]>,
+    pub(super) flatpak: Arc<[Arc<AppEntry>]>,
+    pub(super) native: Arc<[Arc<AppEntry>]>,
+}
+
+impl Default for CategorySlices {
+    fn default() -> Self {
+        Self {
+            all: Arc::from([]),
+            flatpak: Arc::from([]),
+            native: Arc::from([]),
+        }
+    }
+}
+
 pub(super) fn compute_category_apps(
     apps: &[Arc<AppEntry>],
-) -> [Arc<[Arc<AppEntry>]>; Category::ALL.len()] {
-    let mut buckets: [Vec<Arc<AppEntry>>; Category::ALL.len()] =
+) -> [CategorySlices; Category::ALL.len()] {
+    let mut all_buckets: [Vec<Arc<AppEntry>>; Category::ALL.len()] =
+        std::array::from_fn(|_| Vec::new());
+    let mut flatpak_buckets: [Vec<Arc<AppEntry>>; Category::ALL.len()] =
+        std::array::from_fn(|_| Vec::new());
+    let mut native_buckets: [Vec<Arc<AppEntry>>; Category::ALL.len()] =
         std::array::from_fn(|_| Vec::new());
     for entry in apps {
+        let is_flatpak = entry.matches_filter(SourceFilter::Flatpak);
+        let is_native = entry.matches_filter(SourceFilter::Native);
         for category in &entry.categories {
             if let Some(pos) = Category::ALL.iter().position(|item| item == category) {
-                buckets[pos].push(Arc::clone(entry));
+                all_buckets[pos].push(Arc::clone(entry));
+                if is_flatpak {
+                    flatpak_buckets[pos].push(Arc::clone(entry));
+                }
+                if is_native {
+                    native_buckets[pos].push(Arc::clone(entry));
+                }
             }
         }
     }
-    buckets.map(Into::into)
+    let mut all_iter = all_buckets.into_iter();
+    let mut flatpak_iter = flatpak_buckets.into_iter();
+    let mut native_iter = native_buckets.into_iter();
+    std::array::from_fn(|_| CategorySlices {
+        all: all_iter.next().unwrap_or_default().into(),
+        flatpak: flatpak_iter.next().unwrap_or_default().into(),
+        native: native_iter.next().unwrap_or_default().into(),
+    })
 }
 
 pub(super) fn compute_featured_apps(apps: &[Arc<AppEntry>]) -> Arc<[Arc<AppEntry>]> {

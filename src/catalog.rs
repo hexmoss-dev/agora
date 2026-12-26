@@ -199,18 +199,25 @@ pub fn reconcile_installed_state<S: std::hash::BuildHasher>(
     if !flatpak_available {
         return;
     }
+    let mut id_index: Option<HashMap<String, usize>> = None;
     let mut appended = false;
     for (index, item) in flatpak_installed.iter().enumerate() {
         if matched_fp.contains(&index) {
             continue;
         }
+        let lookup = id_index.get_or_insert_with(|| {
+            apps.iter()
+                .enumerate()
+                .map(|(idx, entry)| (entry.id.as_str().to_ascii_lowercase(), idx))
+                .collect()
+        });
         let origin = installed_flatpak_origin(item);
-        if let Some(existing) = apps
-            .iter_mut()
-            .find(|entry| entry.id.as_str().eq_ignore_ascii_case(item.app_id.as_str()))
-        {
-            Arc::make_mut(existing).merge_origin(origin);
+        let key = item.app_id.as_str().to_ascii_lowercase();
+        if let Some(&existing_idx) = lookup.get(&key) {
+            Arc::make_mut(&mut apps[existing_idx]).merge_origin(origin);
         } else {
+            let new_idx = apps.len();
+            lookup.insert(key, new_idx);
             apps.push(Arc::new(orphan_flatpak_entry(item, origin)));
             appended = true;
         }
