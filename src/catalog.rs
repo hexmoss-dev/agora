@@ -133,7 +133,7 @@ pub fn merge_catalog<S: std::hash::BuildHasher>(
 
     let mut entries: Vec<AppEntry> = by_key.into_values().collect();
     mark_featured(&mut entries);
-    entries.sort_by_key(|entry| entry.name.to_lowercase());
+    entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
     entries.into_iter().map(Arc::new).collect()
 }
 
@@ -223,7 +223,7 @@ pub fn reconcile_installed_state<S: std::hash::BuildHasher>(
         }
     }
     if appended {
-        apps.sort_by_key(|entry| entry.name.to_lowercase());
+        apps.sort_by_cached_key(|entry| entry.name.to_lowercase());
     }
 }
 
