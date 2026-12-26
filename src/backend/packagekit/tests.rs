@@ -1,6 +1,7 @@
 use super::offline::{OfflineAckState, read_offline_ack, write_offline_ack};
 use super::transaction::{
-    EXIT_CANCELLED_PRIORITY, EXIT_SUCCESS, TxOutcome, finalize_tx_outcome, map_pk_status_phase,
+    EXIT_CANCELLED_PRIORITY, EXIT_SUCCESS, TxOutcome, collect_tx_signals, finalize_tx_outcome,
+    map_pk_status_phase,
 };
 use super::*;
 use crate::model::JobPhase;
@@ -116,4 +117,73 @@ fn read_offline_ack_rejects_fifo_and_oversized_files() {
         OfflineAckState::default(),
         "oversized offline ack must be ignored"
     );
+}
+
+#[test]
+fn collect_tx_signals_aborts_when_packagekit_owner_vanishes_or_changes() {
+    use futures_util::{FutureExt, stream};
+
+    let vanished = collect_tx_signals(
+        stream::pending(),
+        stream::pending(),
+        stream::iter([None]),
+        ":1.old",
+        None,
+    )
+    .now_or_never();
+    assert!(
+        matches!(vanished, Some(Err(BackendError::Unavailable(_)))),
+        "owner loss must abort immediately with Unavailable, got {:?}",
+        vanished.as_ref().map(|res| res.as_ref().err())
+    );
+
+    let replaced = collect_tx_signals(
+        stream::pending(),
+        stream::pending(),
+        stream::iter([Some(":1.restarted".to_owned())]),
+        ":1.old",
+        None,
+    )
+    .now_or_never();
+    assert!(
+        matches!(replaced, Some(Err(BackendError::Unavailable(_)))),
+        "owner change must abort immediately with Unavailable, got {:?}",
+        replaced.as_ref().map(|res| res.as_ref().err())
+    );
+
+    let ended = collect_tx_signals(
+        stream::pending(),
+        stream::pending(),
+        stream::empty(),
+        ":1.old",
+        None,
+    )
+    .now_or_never();
+    assert!(
+        matches!(ended, Some(Err(BackendError::Unavailable(_)))),
+        "ended owner stream must abort immediately with Unavailable, got {:?}",
+        ended.as_ref().map(|res| res.as_ref().err())
+    );
+}
+
+#[test]
+fn collect_tx_signals_completes_normally_while_owner_stays_same() {
+    use futures_util::{FutureExt, stream};
+
+    let finished = zbus::Message::signal("/tx/1", PK_TX_IFACE, "Finished")
+        .expect("signal builder")
+        .build(&(EXIT_SUCCESS, 0_u32))
+        .expect("finished signal");
+    let outcome = collect_tx_signals(
+        stream::iter([finished]),
+        stream::pending(),
+        stream::pending(),
+        ":1.old",
+        None,
+    )
+    .now_or_never();
+    assert!(matches!(
+        outcome,
+        Some(Ok(ref tx)) if tx.exit_code == EXIT_SUCCESS
+    ));
 }
