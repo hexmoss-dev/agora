@@ -188,7 +188,8 @@ impl Agora {
             } => {
                 if generation == self.search_generation {
                     self.system_search_loading = false;
-                    self.system_search_results = packages;
+                    self.system_search_results = packages.into();
+                    self.bump_search_rev();
                 }
             }
             BackendEvent::RemovalSimulated(Ok(impact)) => {
@@ -200,17 +201,7 @@ impl Agora {
             BackendEvent::RemovalSimulated(Err(error))
             | BackendEvent::LocalFileInspected(Err(error))
             | BackendEvent::NoticeError(error) => self.report_error(&error),
-            BackendEvent::JobUpdated(job) => {
-                if self
-                    .jobs
-                    .get(&job.id)
-                    .is_some_and(|existing| existing.phase == JobPhase::Canceling)
-                {
-                    return;
-                }
-                self.jobs.insert(job.id, job);
-                self.jobs_rev = self.jobs_rev.wrapping_add(1);
-            }
+            BackendEvent::JobUpdated(job) => self.handle_job_updated(job),
             BackendEvent::JobFinished { job_id, outcome } => {
                 self.handle_job_finished(job_id, outcome);
             }
@@ -249,9 +240,21 @@ impl Agora {
         }
     }
 
+    fn handle_job_updated(&mut self, job: ActiveJob) {
+        if self
+            .jobs
+            .get(&job.id)
+            .is_some_and(|existing| existing.phase == JobPhase::Canceling)
+        {
+            return;
+        }
+        self.jobs.insert(job.id, job);
+        self.refresh_active_jobs_cache();
+    }
+
     fn handle_job_finished(&mut self, job_id: u64, outcome: Result<String, BackendError>) {
         let finished_job = self.jobs.remove(&job_id);
-        self.jobs_rev = self.jobs_rev.wrapping_add(1);
+        self.refresh_active_jobs_cache();
         match outcome {
             Ok(text) => {
                 self.sender.toast(text.clone());
@@ -331,7 +334,8 @@ impl Agora {
         match screenshot_index {
             None => {
                 app.icon = IconSource::LocalFile(path);
-                self.rebuild_catalog_views();
+                let updated = Arc::clone(app_arc);
+                self.replace_app_in_cached_views(&updated);
             }
             Some(index) => {
                 if let Some(shot) = app.screenshots.get_mut(index) {
@@ -344,6 +348,29 @@ impl Agora {
                 }
             }
         }
+    }
+
+    fn replace_app_in_cached_views(&mut self, updated: &Arc<AppEntry>) {
+        replace_in_arc_slice(&mut self.featured_apps, updated);
+        replace_in_arc_slice(&mut self.more_apps, updated);
+        if updated.is_installed() {
+            replace_in_arc_slice(&mut self.installed_apps, updated);
+        }
+        for category in &updated.categories {
+            if let Some(pos) = crate::model::Category::ALL
+                .iter()
+                .position(|item| item == category)
+            {
+                let slices = &mut self.category_apps[pos];
+                replace_in_arc_slice(&mut slices.all, updated);
+                replace_in_arc_slice(&mut slices.flatpak, updated);
+                replace_in_arc_slice(&mut slices.native, updated);
+            }
+        }
+        if replace_in_arc_slice(&mut self.matched_apps, updated) {
+            self.bump_search_rev();
+        }
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
     }
 
     fn mark_media_failed(&mut self, app_id: &AppId, screenshot_index: Option<usize>) {
@@ -530,4 +557,14 @@ fn offline_ready_notification(body: String) -> Notification {
     .priority(Priority::Normal)
     .default_action("show-updates")
     .button(tr!("action-open-updates"), "show-updates")
+}
+
+fn replace_in_arc_slice(slice: &mut Arc<[Arc<AppEntry>]>, updated: &Arc<AppEntry>) -> bool {
+    let Some(pos) = slice.iter().position(|entry| entry.id == updated.id) else {
+        return false;
+    };
+    let mut next: Vec<Arc<AppEntry>> = slice.iter().cloned().collect();
+    next[pos] = Arc::clone(updated);
+    *slice = next.into();
+    true
 }

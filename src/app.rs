@@ -53,7 +53,9 @@ pub struct Agora {
     installed_apps: Arc<[Arc<AppEntry>]>,
     search_index: Vec<launch::SearchDoc>,
     matched_app_indices: Vec<usize>,
+    matched_apps: Arc<[Arc<AppEntry>]>,
     catalog_rev: u64,
+    search_rev: u64,
     runtimes_rev: u64,
     updates_rev: u64,
     permissions_rev: u64,
@@ -61,11 +63,12 @@ pub struct Agora {
     pub(crate) runtimes: Arc<[RuntimeEntry]>,
     pub(crate) updates: Arc<[PendingUpdate]>,
     pub(crate) repos: Vec<RepoSource>,
-    pub(crate) system_search_results: Vec<SystemPackage>,
+    pub(crate) system_search_results: Arc<[SystemPackage]>,
     pub(crate) system_search_loading: bool,
     pub(crate) search_generation: u64,
     search_timer: Option<Timer>,
     pub(crate) jobs: HashMap<u64, ActiveJob>,
+    active_jobs_cache: Arc<[ActiveJob]>,
     pub(crate) native_availability: BackendAvailability,
     pub(crate) flatpak_availability: BackendAvailability,
     pub(crate) offline_state: OfflineUpdateState,
@@ -119,7 +122,9 @@ impl Agora {
             installed_apps: Arc::from([]),
             search_index: Vec::new(),
             matched_app_indices: Vec::new(),
+            matched_apps: Arc::from([]),
             catalog_rev: 0,
+            search_rev: 0,
             runtimes_rev: 0,
             updates_rev: 0,
             permissions_rev: 0,
@@ -127,11 +132,12 @@ impl Agora {
             runtimes: Arc::from([]),
             updates: Arc::from([]),
             repos: Vec::new(),
-            system_search_results: Vec::new(),
+            system_search_results: Arc::from([]),
             system_search_loading: false,
             search_generation: 0,
             search_timer: None,
             jobs: HashMap::new(),
+            active_jobs_cache: Arc::from([]),
             native_availability: BackendAvailability::Available,
             flatpak_availability: BackendAvailability::Available,
             offline_state: OfflineUpdateState::None,
@@ -258,13 +264,38 @@ impl Agora {
     }
 
     pub fn active_jobs_sorted(&self) -> Vec<&ActiveJob> {
-        let mut items: Vec<&ActiveJob> = self.jobs.values().collect();
+        self.active_jobs_cache.iter().collect()
+    }
+
+    pub fn active_jobs_arc(&self) -> Arc<[ActiveJob]> {
+        Arc::clone(&self.active_jobs_cache)
+    }
+
+    pub(super) fn refresh_active_jobs_cache(&mut self) {
+        let mut items: Vec<ActiveJob> = self.jobs.values().cloned().collect();
         items.sort_by_key(|job| job.id);
-        items
+        self.active_jobs_cache = items.into();
+        self.jobs_rev = self.jobs_rev.wrapping_add(1);
     }
 
     pub fn matching_app_indices(&self) -> &[usize] {
         &self.matched_app_indices
+    }
+
+    pub fn matched_apps_arc(&self) -> Arc<[Arc<AppEntry>]> {
+        Arc::clone(&self.matched_apps)
+    }
+
+    pub fn system_search_results_arc(&self) -> Arc<[SystemPackage]> {
+        Arc::clone(&self.system_search_results)
+    }
+
+    pub const fn search_rev(&self) -> u64 {
+        self.search_rev
+    }
+
+    pub(super) fn bump_search_rev(&mut self) {
+        self.search_rev = self.search_rev.wrapping_add(1);
     }
 
     pub(super) fn refresh_matched_apps(&mut self) {
@@ -274,6 +305,13 @@ impl Agora {
             &self.search_query,
             self.search_filter,
         );
+        self.matched_apps = self
+            .matched_app_indices
+            .iter()
+            .filter_map(|&index| self.apps.get(index).cloned())
+            .collect::<Vec<_>>()
+            .into();
+        self.bump_search_rev();
     }
 
     pub fn filtered_system_packages(&self) -> Vec<&SystemPackage> {
@@ -438,7 +476,8 @@ impl Agora {
     pub(super) fn clear_system_search(&mut self) {
         self.search_timer = None;
         self.system_search_loading = false;
-        self.system_search_results.clear();
+        self.system_search_results = Arc::from([]);
+        self.bump_search_rev();
     }
 
     fn update_search_query(&mut self, next: String) {
@@ -452,6 +491,7 @@ impl Agora {
         }
         if self.prefs.show_system_packages && self.native_availability.is_available() {
             self.system_search_loading = true;
+            self.bump_search_rev();
             self.search_timer = Some(
                 self.sender
                     .after(SEARCH_DEBOUNCE, Message::RunSystemSearch(generation)),

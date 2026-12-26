@@ -20,7 +20,7 @@ struct InstalledAppsKey {
     jobs_rev: u64,
     filter: SourceFilter,
     apps: Arc<[Arc<AppEntry>]>,
-    jobs_by_target: HashMap<String, ActiveJob>,
+    active_jobs: Arc<[ActiveJob]>,
 }
 
 impl PartialEq for InstalledAppsKey {
@@ -62,21 +62,13 @@ pub fn view(app: &Agora) -> View<Message> {
         ));
     }
 
-    let jobs_by_target = if app.jobs.is_empty() {
-        HashMap::new()
-    } else {
-        app.jobs
-            .values()
-            .map(|job| (job.target_key.clone(), job.clone()))
-            .collect()
-    };
     page_sections.push(memo(
         InstalledAppsKey {
             catalog_rev: app.catalog_rev(),
             jobs_rev: app.jobs_rev(),
             filter: app.installed_filter,
             apps: app.installed_apps(),
-            jobs_by_target,
+            active_jobs: app.active_jobs_arc(),
         },
         build_installed_apps_section,
     ));
@@ -122,6 +114,12 @@ fn build_installed_apps_section(data: &InstalledAppsKey) -> View<Message> {
             .into();
     }
 
+    let jobs_by_target: HashMap<&str, &ActiveJob> = data
+        .active_jobs
+        .iter()
+        .map(|job| (job.target_key.as_str(), job))
+        .collect();
+
     if installed_items.len() > LAZY_LIST_THRESHOLD {
         struct InstalledRowData {
             entry: Arc<AppEntry>,
@@ -133,10 +131,13 @@ fn build_installed_apps_section(data: &InstalledAppsKey) -> View<Message> {
             installed_items
                 .into_iter()
                 .map(|(entry, origin, show_full_origin)| InstalledRowData {
-                    active_job: if data.jobs_by_target.is_empty() {
+                    active_job: if jobs_by_target.is_empty() {
                         None
                     } else {
-                        data.jobs_by_target.get(&origin.key.stable_id()).cloned()
+                        jobs_by_target
+                            .get(origin.key.stable_id().as_str())
+                            .copied()
+                            .cloned()
                     },
                     entry: Arc::clone(entry),
                     origin: origin.clone(),
@@ -160,10 +161,10 @@ fn build_installed_apps_section(data: &InstalledAppsKey) -> View<Message> {
     let rows: Vec<View<Message>> = installed_items
         .into_iter()
         .map(|(entry, origin, multi)| {
-            let active_job = if data.jobs_by_target.is_empty() {
+            let active_job = if jobs_by_target.is_empty() {
                 None
             } else {
-                data.jobs_by_target.get(&origin.key.stable_id())
+                jobs_by_target.get(origin.key.stable_id().as_str()).copied()
             };
             installed_origin_row(entry, origin, multi, active_job)
         })
