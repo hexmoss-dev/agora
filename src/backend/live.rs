@@ -71,6 +71,7 @@ struct LiveCoordinator {
     native_cancels: HashMap<u64, Arc<AtomicBool>>,
     active_native_job: Option<u64>,
     pending_pk_cancels: HashSet<u64>,
+    latest_search_gen: u64,
     active_search_tx: Option<(u64, String)>,
     native_queue: VecDeque<NativeQueuedJob>,
     native_running: bool,
@@ -112,6 +113,7 @@ impl LiveCoordinator {
             native_cancels: HashMap::new(),
             active_native_job: None,
             pending_pk_cancels: HashSet::new(),
+            latest_search_gen: 0,
             active_search_tx: None,
             native_queue: VecDeque::new(),
             native_running: false,
@@ -268,6 +270,10 @@ impl LiveCoordinator {
     async fn search_system_packages(this: Rc<RefCell<Self>>, query: String, generation: u64) {
         let (pk, prev_tx) = {
             let mut state = this.borrow_mut();
+            if generation < state.latest_search_gen {
+                return;
+            }
+            state.latest_search_gen = generation;
             let prev = state
                 .active_search_tx
                 .take()
@@ -275,10 +281,13 @@ impl LiveCoordinator {
             (state.pk.clone(), prev)
         };
         let Some(client) = pk else {
-            this.borrow().emit(BackendEvent::SystemSearchResults {
-                generation,
-                packages: Vec::new(),
-            });
+            let state = this.borrow();
+            if generation >= state.latest_search_gen {
+                state.emit(BackendEvent::SystemSearchResults {
+                    generation,
+                    packages: Vec::new(),
+                });
+            }
             return;
         };
         if let Some((_, old_path)) = prev_tx
@@ -286,11 +295,24 @@ impl LiveCoordinator {
         {
             tracing::debug!("could not cancel superseded search transaction: {error}");
         }
-        let (path_tx, path_rx) = async_channel::bounded(1);
+        let (path_tx, path_rx) = async_channel::bounded::<String>(1);
         let this_path = Rc::clone(&this);
+        let client_for_watcher = client.clone();
         let watcher = meridian_loop::Task::start(async move {
             if let Ok(path) = path_rx.recv().await {
-                this_path.borrow_mut().active_search_tx = Some((generation, path));
+                let superseded = {
+                    let mut state = this_path.borrow_mut();
+                    if generation < state.latest_search_gen {
+                        true
+                    } else {
+                        state.active_search_tx = Some((generation, path.clone()));
+                        false
+                    }
+                };
+                if superseded && let Err(error) = client_for_watcher.cancel_transaction(&path).await
+                {
+                    tracing::debug!("could not cancel late search transaction: {error}");
+                }
             }
         });
         let packages = client
@@ -307,10 +329,12 @@ impl LiveCoordinator {
             {
                 state.active_search_tx = None;
             }
-            state.emit(BackendEvent::SystemSearchResults {
-                generation,
-                packages,
-            });
+            if generation >= state.latest_search_gen {
+                state.emit(BackendEvent::SystemSearchResults {
+                    generation,
+                    packages,
+                });
+            }
         }
     }
 
