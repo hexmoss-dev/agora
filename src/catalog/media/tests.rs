@@ -65,3 +65,44 @@ fn evicts_oldest_files_and_indexes_cached_digests() {
     assert!(!cached.exists());
     assert!(newer.exists());
 }
+
+#[test]
+fn validate_media_url_blocks_trailing_dot_local_hosts_and_special_ips() {
+    for blocked in [
+        "https://localhost./a.png",
+        "https://sub.localhost./a.png",
+        "https://printer.local./a.png",
+        "https://0.1.2.3/a.png",
+        "https://[64:ff9b::127.0.0.1]/a.png",
+        "https://[64:ff9b:1::1]/a.png",
+        "https://[2002:7f00:1::1]/a.png",
+        "https://[2001::1]/a.png",
+        "https://[100::1]/a.png",
+        "https://[2001:db8::1]/a.png",
+    ] {
+        assert!(
+            validate_media_url(blocked).is_err(),
+            "expected {blocked} to be blocked"
+        );
+    }
+}
+
+#[test]
+fn touch_mtime_ignores_fifo_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fifo = dir.path().join("media.fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success());
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let fifo_clone = fifo.clone();
+    std::thread::spawn(move || {
+        touch_mtime(&fifo_clone);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(1))
+        .expect("touch_mtime must not block on FIFO");
+}
