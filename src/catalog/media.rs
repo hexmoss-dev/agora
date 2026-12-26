@@ -47,10 +47,12 @@ pub enum MediaError {
     Io(#[from] io::Error),
 }
 
+type MediaIndex = HashMap<String, PathBuf>;
+
 #[derive(Clone)]
 pub struct MediaCache {
     root: PathBuf,
-    index: Arc<RwLock<Option<HashMap<String, PathBuf>>>>,
+    index: Arc<RwLock<Option<Arc<MediaIndex>>>>,
 }
 
 impl MediaCache {
@@ -84,14 +86,13 @@ impl MediaCache {
 
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
         tmp.write_all(&bytes)?;
-        tmp.as_file().sync_all()?;
         tmp.persist(&target)
             .map_err(|err| MediaError::Io(err.error))?;
 
         if let Ok(mut guard) = self.index.write()
             && let Some(map) = guard.as_mut()
         {
-            map.insert(digest, target.clone());
+            Arc::make_mut(map).insert(digest, target.clone());
         }
 
         let writes = CACHE_WRITES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -132,15 +133,15 @@ impl MediaCache {
         None
     }
 
-    pub fn index_cached_files(&self) -> HashMap<String, PathBuf> {
+    pub fn index_cached_files(&self) -> Arc<HashMap<String, PathBuf>> {
         if let Ok(guard) = self.index.read()
             && let Some(map) = guard.as_ref()
         {
-            return map.clone();
+            return Arc::clone(map);
         }
-        let fresh = scan_cache_dir(&self.root);
+        let fresh = Arc::new(scan_cache_dir(&self.root));
         if let Ok(mut guard) = self.index.write() {
-            *guard = Some(fresh.clone());
+            *guard = Some(Arc::clone(&fresh));
         }
         fresh
     }
