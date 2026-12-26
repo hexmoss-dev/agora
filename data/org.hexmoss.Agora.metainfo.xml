@@ -83,6 +83,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.3" date="2026-12-26">
+      <description>
+        <p>Removing unused Flatpak runtimes asks for confirmation with the runtime count and reclaimable disk space, cold catalog loading avoids extra AppStream record copies, Flatpak worker handshakes wait without polling, idle worker threads exit when unused, state and power-supply file reads stay bounded, and Software builds against meridian-toolkit 0.9.0.</p>
+        <p xml:lang="uk">Видалення невикористаних середовищ виконання Flatpak запитує підтвердження із кількістю середовищ та обсягом звільненого простору, холодне завантаження каталогу уникає зайвого копіювання записів AppStream, підключення до робочого процесу Flatpak очікує без опитування, неактивні фонові потоки завершуються, читання файлів стану й живлення обмежено, а Центр програм збирається з meridian-toolkit 0.9.0.</p>
+        <p xml:lang="ru">Удаление неиспользуемых сред выполнения Flatpak запрашивает подтверждение с количеством сред и объёмом освобождаемого места, холодная загрузка каталога избегает лишнего копирования записей AppStream, подключение к рабочему процессу Flatpak ожидает без опроса, простаивающие фоновые потоки завершаются, чтение файлов состояния и питания ограничено, а Центр приложений собирается с meridian-toolkit 0.9.0.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-24">
       <description>
         <p>Software builds against meridian-toolkit 0.8.3 with unified adaptive glass surfaces and default 25% surface accent tinting.</p>

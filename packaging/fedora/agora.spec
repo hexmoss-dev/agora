@@ -4,7 +4,7 @@
 
 Name:           agora
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.2
+Version:        0.2.3
 Release:        1%{?dist}
 Summary:        Browse, install, and update software
 
@@ -143,6 +143,12 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.2.3-1
+- Confirm removing unused Flatpak runtimes with runtime count and reclaimable space
+- Cut AppStream record cloning on cold catalog load and remove polling from Flatpak worker handshakes
+- Bound state, timer override, power-supply, and PackageKit prepared-update file reads
+- Build against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.9.0
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.2.2-1
 - Build against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.8.3
 
