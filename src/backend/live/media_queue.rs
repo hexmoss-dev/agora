@@ -63,9 +63,13 @@ fn pump_media_queue(this: &Rc<RefCell<LiveCoordinator>>) {
                 return;
             };
             let (ref app_id, screenshot_index, full_resolution) = key;
-            let Some((candidates, limit)) =
-                resolve_media_candidates(&state.apps, app_id, screenshot_index, full_resolution)
-            else {
+            let Some((candidates, limit)) = resolve_media_candidates(
+                &state.apps,
+                &state.apps_by_id,
+                app_id,
+                screenshot_index,
+                full_resolution,
+            ) else {
                 state.media_in_flight.remove(&key);
                 continue;
             };
@@ -87,8 +91,10 @@ fn pump_media_queue(this: &Rc<RefCell<LiveCoordinator>>) {
                 let (app_id, screenshot_index, full_resolution) = key;
                 match fetched {
                     Ok(Ok((path, used_full))) => {
+                        let coord = &mut *state;
                         record_cached_media(
-                            &mut state.apps,
+                            &mut coord.apps,
+                            &coord.apps_by_id,
                             &app_id,
                             screenshot_index,
                             used_full,
@@ -213,7 +219,8 @@ fn pump_permissions_queue(this: &Rc<RefCell<LiveCoordinator>>) {
                 state.permissions_active_count = state.permissions_active_count.saturating_sub(1);
                 state.permissions_in_flight.remove(&origin);
                 if let Some(perms) = &fetched
-                    && let Some(app_arc) = state.apps.iter_mut().find(|entry| entry.id == app_id)
+                    && let Some(&app_index) = state.apps_by_id.get(&app_id)
+                    && let Some(app_arc) = state.apps.get_mut(app_index)
                     && let Some(item) = Arc::make_mut(app_arc)
                         .origins
                         .iter_mut()
@@ -234,11 +241,13 @@ fn pump_permissions_queue(this: &Rc<RefCell<LiveCoordinator>>) {
 
 fn resolve_media_candidates(
     apps: &[Arc<AppEntry>],
+    apps_by_id: &std::collections::HashMap<AppId, usize>,
     app_id: &AppId,
     screenshot_index: Option<usize>,
     full_resolution: bool,
 ) -> Option<(Vec<(String, bool)>, u64)> {
-    let app = apps.iter().find(|entry| entry.id == *app_id)?;
+    let &index = apps_by_id.get(app_id)?;
+    let app = apps.get(index)?;
     match screenshot_index {
         None => match &app.icon {
             IconSource::RemoteUrl(url) => Some((vec![(url.clone(), false)], MAX_ICON_BYTES)),
@@ -264,12 +273,16 @@ fn resolve_media_candidates(
 
 fn record_cached_media(
     apps: &mut [Arc<AppEntry>],
+    apps_by_id: &std::collections::HashMap<AppId, usize>,
     app_id: &AppId,
     screenshot_index: Option<usize>,
     used_full: bool,
     path: &std::path::Path,
 ) {
-    let Some(app_arc) = apps.iter_mut().find(|entry| entry.id == *app_id) else {
+    let Some(&index) = apps_by_id.get(app_id) else {
+        return;
+    };
+    let Some(app_arc) = apps.get_mut(index) else {
         return;
     };
     let app = Arc::make_mut(app_arc);

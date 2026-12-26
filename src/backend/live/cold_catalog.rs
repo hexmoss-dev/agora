@@ -228,7 +228,7 @@ fn merge_inferred_entries(apps: &mut Vec<Arc<AppEntry>>, inferred: Vec<Arc<AppEn
         }
     }
     if appended {
-        apps.sort_by_key(|entry| entry.name.to_lowercase());
+        apps.sort_by_cached_key(|entry| entry.name.to_lowercase());
     }
 }
 
