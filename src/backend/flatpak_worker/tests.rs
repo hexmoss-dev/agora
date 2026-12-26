@@ -118,7 +118,8 @@ fn accept_with_timeout_returns_broken_pipe_when_child_exits_early() {
         .spawn()
         .expect("spawn child");
 
-    let err = accept_with_timeout(&listener, &mut child, Duration::from_secs(2))
+    let token = [0x5a_u8; HANDSHAKE_TOKEN_LEN];
+    let err = accept_with_timeout(&listener, &mut child, Duration::from_secs(2), &token)
         .expect_err("exited child must fail handshake");
     let _ = child.wait();
     assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
@@ -137,7 +138,8 @@ fn accept_with_timeout_returns_timed_out_when_child_stays_silent() {
         .spawn()
         .expect("spawn child");
 
-    let err = accept_with_timeout(&listener, &mut child, Duration::from_millis(60))
+    let token = [0x5a_u8; HANDSHAKE_TOKEN_LEN];
+    let err = accept_with_timeout(&listener, &mut child, Duration::from_millis(60), &token)
         .expect_err("silent child must time out");
     let _ = child.kill();
     let _ = child.wait();
@@ -157,19 +159,108 @@ fn accept_with_timeout_accepts_peer_connection() {
         .spawn()
         .expect("spawn child");
 
+    let token = [0x5a_u8; HANDSHAKE_TOKEN_LEN];
     let peer_path = sock_path.clone();
     let client = thread::spawn(move || {
         let mut conn = UnixStream::connect(&peer_path).expect("connect");
+        conn.write_all(&token).expect("write token");
         conn.write_all(b"hi").expect("write");
     });
 
     let mut stream =
-        accept_with_timeout(&listener, &mut child, Duration::from_secs(2)).expect("accept");
+        accept_with_timeout(&listener, &mut child, Duration::from_secs(2), &token).expect("accept");
     let mut buf = [0_u8; 2];
     stream.read_exact(&mut buf).expect("read");
     assert_eq!(&buf, b"hi");
 
     client.join().expect("client thread");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn bind_worker_socket_restricts_directory_and_socket_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let (sock_dir, sock_path, _listener) = bind_worker_socket(root.path()).expect("bind socket");
+
+    let dir_mode = std::fs::metadata(sock_dir.path())
+        .expect("stat sock dir")
+        .permissions()
+        .mode()
+        & 0o777;
+    let sock_mode = std::fs::metadata(&sock_path)
+        .expect("stat sock file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    assert_eq!(sock_mode, 0o600);
+}
+
+#[test]
+fn accept_with_timeout_rejects_impostor_and_accepts_authenticated_peer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("worker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind");
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn child");
+
+    let token = [0x42_u8; HANDSHAKE_TOKEN_LEN];
+    let peer_path = sock_path.clone();
+    let client = thread::spawn(move || {
+        let mut impostor = UnixStream::connect(&peer_path).expect("impostor connect");
+        let _ = impostor.write_all(&[0xaa_u8; HANDSHAKE_TOKEN_LEN]);
+        let _ = impostor.write_all(b"no");
+        drop(impostor);
+
+        let mut genuine = UnixStream::connect(&peer_path).expect("genuine connect");
+        genuine.write_all(&token).expect("write token");
+        genuine.write_all(b"ok").expect("write payload");
+    });
+
+    let mut stream =
+        accept_with_timeout(&listener, &mut child, Duration::from_secs(2), &token).expect("accept");
+    let mut buf = [0_u8; 2];
+    stream.read_exact(&mut buf).expect("read");
+    assert_eq!(&buf, b"ok");
+
+    client.join().expect("client thread");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn accept_with_timeout_times_out_when_only_impostor_connects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("worker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind");
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn child");
+
+    let token = [0x42_u8; HANDSHAKE_TOKEN_LEN];
+    let peer_path = sock_path.clone();
+    let impostor = thread::spawn(move || {
+        let mut conn = UnixStream::connect(&peer_path).expect("impostor connect");
+        let _ = conn.write_all(&[0x00_u8; HANDSHAKE_TOKEN_LEN]);
+    });
+
+    let err = accept_with_timeout(&listener, &mut child, Duration::from_millis(120), &token)
+        .expect_err("impostor must not satisfy handshake");
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+
+    impostor.join().expect("impostor thread");
     let _ = child.kill();
     let _ = child.wait();
 }
