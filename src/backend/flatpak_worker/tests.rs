@@ -264,3 +264,162 @@ fn accept_with_timeout_times_out_when_only_impostor_connects() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+fn dummy_install_spec() -> TransactionSpec {
+    TransactionSpec {
+        job_id: 99,
+        target_key: "flatpak:user:flathub:app/org.demo.Stall/x86_64/stable".to_owned(),
+        title: "Stall".to_owned(),
+        kind: JobKind::Install,
+        scope: FlatpakScope::User,
+        action: FlatpakAction::Install {
+            remote: "flathub".to_owned(),
+            ref_name: "app/org.demo.Stall/x86_64/stable".to_owned(),
+        },
+    }
+}
+
+fn kill_pid_cleanup(pid: u32) {
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+}
+
+#[test]
+fn run_child_worker_kills_and_reaps_stalled_child_when_pre_canceled() {
+    let (handle, _runner) = spawn_transaction_worker(&dummy_install_spec());
+    handle.cancel();
+    handle.cancel();
+
+    let child = Command::new("sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn stalled child");
+    let child_pid = child.id();
+    let (parent_stream, _peer_stream) = UnixStream::pair().expect("socket pair");
+    let cancel_stream = parent_stream.try_clone().expect("clone cancel stream");
+
+    let (tx, rx) = mpsc::channel();
+    let worker_handle = Arc::clone(&handle);
+    let thread = thread::spawn(move || {
+        let outcome = run_child_worker(
+            &worker_handle,
+            child,
+            parent_stream,
+            cancel_stream,
+            false,
+            &|_| {},
+        );
+        let _ = tx.send(outcome);
+    });
+
+    if let Ok(outcome) = rx.recv_timeout(Duration::from_secs(2)) {
+        thread.join().expect("worker thread");
+        assert!(
+            matches!(outcome, Err(BackendError::Canceled)),
+            "expected Canceled, got {outcome:?}"
+        );
+    } else {
+        kill_pid_cleanup(child_pid);
+        let _ = thread.join();
+        panic!("run_child_worker hung on pre-canceled stalled child");
+    }
+}
+
+#[test]
+fn run_child_worker_kills_and_reaps_stalled_child_on_early_stream_eof_while_canceled() {
+    let (handle, _runner) = spawn_transaction_worker(&dummy_install_spec());
+
+    let child = Command::new("sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn stalled child");
+    let child_pid = child.id();
+    let (parent_stream, mut peer_stream) = UnixStream::pair().expect("socket pair");
+    let cancel_stream = parent_stream.try_clone().expect("clone cancel stream");
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let worker_handle = Arc::clone(&handle);
+    let thread = thread::spawn(move || {
+        let outcome = run_child_worker(
+            &worker_handle,
+            child,
+            parent_stream,
+            cancel_stream,
+            false,
+            &move |_| {
+                let _ = started_tx.send(());
+            },
+        );
+        let _ = tx.send(outcome);
+    });
+
+    write_frame(
+        &mut peer_stream,
+        &WorkerFrame {
+            event: WorkerEvent::Progress(ActiveJob {
+                id: 99,
+                target_key: "k".to_owned(),
+                title: "Stall".to_owned(),
+                kind: JobKind::Install,
+                phase: JobPhase::Downloading,
+                progress: Some(0.1),
+                status_text: "Downloading".to_owned(),
+                allow_cancel: true,
+            }),
+        },
+    )
+    .expect("send progress frame");
+    peer_stream.flush().expect("flush progress frame");
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker stream must deliver initial progress");
+
+    handle.cancel();
+    drop(peer_stream);
+
+    if let Ok(outcome) = rx.recv_timeout(Duration::from_secs(2)) {
+        thread.join().expect("worker thread");
+        assert!(
+            matches!(outcome, Err(BackendError::Canceled)),
+            "expected Canceled, got {outcome:?}"
+        );
+    } else {
+        kill_pid_cleanup(child_pid);
+        let _ = thread.join();
+        panic!("run_child_worker hung after early stream EOF while canceled");
+    }
+}
+
+#[test]
+fn repeated_cancel_is_idempotent_and_wakes_immediately_on_fast_exit() {
+    let (handle, _runner) = spawn_transaction_worker(&dummy_install_spec());
+    for _ in 0..5 {
+        handle.cancel();
+    }
+    assert!(handle.kill_scheduled.load(Ordering::Acquire));
+
+    let child = Command::new("sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn fast child");
+    let (parent_stream, _peer_stream) = UnixStream::pair().expect("socket pair");
+    let cancel_stream = parent_stream.try_clone().expect("clone cancel stream");
+
+    let start = Instant::now();
+    let outcome = run_child_worker(&handle, child, parent_stream, cancel_stream, false, &|_| {});
+    assert!(matches!(outcome, Err(BackendError::Canceled)));
+    assert!(
+        start.elapsed() < GRACEFUL_CANCEL_TIMEOUT,
+        "fast-exiting canceled child must not block for full grace timeout"
+    );
+    assert!(handle.done.0.lock().is_ok_and(|finished| *finished));
+}
