@@ -229,11 +229,14 @@ fn extract_flatpak_bundle(component: &Component, icon: &IconSource) -> Option<Fl
 }
 
 fn remote_name_from_icon_path(path: &std::path::Path) -> Option<String> {
-    let components: Vec<&str> = path.iter().filter_map(|part| part.to_str()).collect();
-    for window in components.windows(3) {
-        if window[0] == "flatpak" && window[1] == "appstream" && !window[2].is_empty() {
-            return Some(window[2].to_owned());
+    let mut prev2: Option<&str> = None;
+    let mut prev1: Option<&str> = None;
+    for part in path.iter().filter_map(std::ffi::OsStr::to_str) {
+        if prev2 == Some("flatpak") && prev1 == Some("appstream") && !part.is_empty() {
+            return Some(part.to_owned());
         }
+        prev2 = prev1;
+        prev1 = Some(part);
     }
     None
 }
@@ -281,18 +284,32 @@ fn extract_icon(
     desktop_icons: &HashMap<String, IconSource>,
 ) -> IconSource {
     let icons = component.icons();
-    let mut local_candidates: Vec<(u32, PathBuf)> = icons
+    if let Some(best_icon) = icons
         .iter()
-        .filter(|icon| matches!(icon.kind(), IconKind::Cached | IconKind::Local))
-        .filter_map(|icon| Some((icon.width(), PathBuf::from(icon.filename()?.as_str()))))
-        .collect();
-    local_candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
-    if let Some(path) = local_candidates
-        .into_iter()
-        .map(|(_, path)| path)
-        .find(|path| path.is_file())
+        .filter(|icon| {
+            matches!(icon.kind(), IconKind::Cached | IconKind::Local) && icon.filename().is_some()
+        })
+        .max_by_key(|icon| icon.width())
     {
-        return IconSource::LocalFile(path);
+        if let Some(name) = best_icon.filename() {
+            let best_path = PathBuf::from(name.as_str());
+            if best_path.is_file() {
+                return IconSource::LocalFile(best_path);
+            }
+        }
+        let mut local_candidates: Vec<(u32, PathBuf)> = icons
+            .iter()
+            .filter(|icon| matches!(icon.kind(), IconKind::Cached | IconKind::Local))
+            .filter_map(|icon| Some((icon.width(), PathBuf::from(icon.filename()?.as_str()))))
+            .collect();
+        local_candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
+        if let Some(path) = local_candidates
+            .into_iter()
+            .map(|(_, path)| path)
+            .find(|path| path.is_file())
+        {
+            return IconSource::LocalFile(path);
+        }
     }
     if let Some(stock) = component
         .icon_stock()
