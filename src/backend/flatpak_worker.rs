@@ -9,7 +9,7 @@ use std::{
     path::Path,
     process::{Child, ChildStdout, Command, ExitCode, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -49,7 +49,10 @@ pub struct FlatpakWorkerHandle {
     cancellable: Mutex<Option<gio::Cancellable>>,
     applying: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    exited: Arc<(Mutex<bool>, Condvar)>,
+    kill_scheduled: AtomicBool,
+    cancel_deadline: Mutex<Option<Instant>>,
 }
 
 impl FlatpakWorkerHandle {
@@ -68,29 +71,43 @@ impl FlatpakWorkerHandle {
         if self.applying.load(Ordering::Acquire) {
             return;
         }
+        let deadline = self.record_cancel_deadline();
+        if self.kill_scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let child = Arc::clone(&self.child);
         let applying = Arc::clone(&self.applying);
-        let finished = Arc::clone(&self.finished);
+        let done = Arc::clone(&self.done);
         // libostree does not abort an in-flight static-delta HTTP transfer on GCancellable,
         // so terminate the worker if it stays stuck downloading past the graceful window.
-        thread::spawn(move || {
-            thread::sleep(GRACEFUL_CANCEL_TIMEOUT);
-            if finished.load(Ordering::Acquire) || applying.load(Ordering::Acquire) {
-                return;
-            }
-            if let Ok(mut guard) = child.lock()
-                && let Some(proc) = guard.as_mut()
-            {
-                let _ = proc.kill();
-            }
-        });
+        let _ = thread::Builder::new()
+            .name("flatpak-cancel".to_owned())
+            .spawn(move || wait_and_kill_child(&done, &child, &applying, deadline));
     }
 
     pub fn is_canceled(&self) -> bool {
         self.canceled.load(Ordering::Acquire)
     }
 
-    fn attach_child(&self, child: Child, cancel_stream: UnixStream) -> bool {
+    fn record_cancel_deadline(&self) -> Instant {
+        let fallback = Instant::now() + GRACEFUL_CANCEL_TIMEOUT;
+        self.cancel_deadline
+            .lock()
+            .map_or(fallback, |mut guard| *guard.get_or_insert(fallback))
+    }
+
+    fn mark_done(&self) {
+        let (lock, cv) = &*self.done;
+        if let Ok(mut finished) = lock.lock() {
+            *finished = true;
+        }
+        cv.notify_all();
+    }
+
+    fn attach_child(&self, mut child: Child, cancel_stream: UnixStream) -> bool {
+        if let Some(stdout) = child.stdout.take() {
+            let _ = spawn_exit_watcher(stdout, None, None, Some(Arc::clone(&self.exited)));
+        }
         if let Ok(mut guard) = self.child.lock() {
             *guard = Some(child);
         }
@@ -114,6 +131,29 @@ impl FlatpakWorkerHandle {
     }
 }
 
+fn wait_and_kill_child(
+    done: &(Mutex<bool>, Condvar),
+    child: &Mutex<Option<Child>>,
+    applying: &AtomicBool,
+    deadline: Instant,
+) {
+    let (lock, cv) = done;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if !remaining.is_zero()
+        && let Ok(guard) = lock.lock()
+    {
+        let _ = cv.wait_timeout_while(guard, remaining, |finished| !*finished);
+    }
+    if lock.lock().is_ok_and(|finished| *finished) || applying.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut guard) = child.lock()
+        && let Some(proc) = guard.as_mut()
+    {
+        let _ = proc.kill();
+    }
+}
+
 pub type WorkerRunner =
     Box<dyn FnOnce(Box<dyn Fn(ActiveJob) + Send + Sync>) -> Result<String, BackendError> + Send>;
 
@@ -127,7 +167,10 @@ pub fn spawn_transaction_worker(
         cancellable: Mutex::new(None),
         applying: Arc::new(AtomicBool::new(initially_applying)),
         canceled: Arc::new(AtomicBool::new(false)),
-        finished: Arc::new(AtomicBool::new(false)),
+        done: Arc::new((Mutex::new(false), Condvar::new())),
+        exited: Arc::new((Mutex::new(false), Condvar::new())),
+        kill_scheduled: AtomicBool::new(false),
+        cancel_deadline: Mutex::new(None),
     });
     let spec_owned = spec.clone();
     let runner_handle = Arc::clone(&handle);
@@ -135,7 +178,8 @@ pub fn spawn_transaction_worker(
         Box::new(move |on_progress: Box<dyn Fn(ActiveJob) + Send + Sync>| {
             let outcome = if runner_handle.is_canceled() {
                 Err(BackendError::Canceled)
-            } else if let Ok((child, stream)) = spawn_child_worker(&spec_owned)
+            } else if let Ok((child, stream)) =
+                spawn_child_worker(&spec_owned, &runner_handle.exited)
                 && let Ok(cancel_stream) = stream.try_clone()
             {
                 run_child_worker(
@@ -149,7 +193,7 @@ pub fn spawn_transaction_worker(
             } else {
                 run_in_process_worker(&runner_handle, &spec_owned, on_progress)
             };
-            runner_handle.finished.store(true, Ordering::Release);
+            runner_handle.mark_done();
             outcome
         });
     (handle, runner)
@@ -175,16 +219,68 @@ fn run_child_worker(
         drop(stream);
         Err(BackendError::Canceled)
     };
-    if let Ok(mut guard) = handle.child.lock()
-        && let Some(mut proc) = guard.take()
-    {
-        let _ = proc.wait();
-    }
+    reap_child(handle);
     if handle.is_canceled() {
         Err(BackendError::Canceled)
     } else {
         outcome
     }
+}
+
+fn reap_child(handle: &FlatpakWorkerHandle) {
+    if !handle.is_canceled() || handle.applying.load(Ordering::Acquire) {
+        if let Ok(mut guard) = handle.child.lock()
+            && let Some(mut proc) = guard.take()
+        {
+            drop(guard);
+            let _ = proc.wait();
+        }
+        handle.mark_done();
+        return;
+    }
+
+    let deadline = handle.record_cancel_deadline();
+    loop {
+        let proc_to_wait = {
+            let Ok(mut guard) = handle.child.lock() else {
+                break;
+            };
+            let Some(proc) = guard.as_mut() else {
+                break;
+            };
+            match proc.try_wait() {
+                Ok(Some(_)) => {
+                    guard.take();
+                    break;
+                }
+                Ok(None) | Err(_) => {
+                    if Instant::now() >= deadline {
+                        let _ = proc.kill();
+                        guard.take()
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(mut proc) = proc_to_wait {
+            let _ = proc.wait();
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            continue;
+        }
+        let (lock, cv) = &*handle.exited;
+        if let Ok(guard) = lock.lock() {
+            if *guard {
+                let _ = cv.wait_timeout(guard, remaining.min(Duration::from_millis(5)));
+            } else {
+                let _ = cv.wait_timeout_while(guard, remaining, |exited| !*exited);
+            }
+        }
+    }
+    handle.mark_done();
 }
 
 fn run_in_process_worker(
@@ -233,7 +329,10 @@ fn bind_worker_socket(
     Ok((sock_dir, sock_path, listener))
 }
 
-fn spawn_child_worker(spec: &TransactionSpec) -> io::Result<(Child, UnixStream)> {
+fn spawn_child_worker(
+    spec: &TransactionSpec,
+    exited: &Arc<(Mutex<bool>, Condvar)>,
+) -> io::Result<(Child, UnixStream)> {
     let exe = std::env::current_exe()?;
     let runtime_root = meridian_dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
     let (sock_dir, sock_path, listener) = bind_worker_socket(&runtime_root)?;
@@ -255,15 +354,20 @@ fn spawn_child_worker(spec: &TransactionSpec) -> io::Result<(Child, UnixStream)>
         return Err(error);
     }
 
-    let mut stream =
-        match accept_with_timeout(&listener, &mut child, WORKER_CONNECT_TIMEOUT, &token) {
-            Ok(stream) => stream,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
+    let mut stream = match accept_with_timeout_notifying(
+        &listener,
+        &mut child,
+        WORKER_CONNECT_TIMEOUT,
+        &token,
+        Some(Arc::clone(exited)),
+    ) {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
     drop(listener);
     drop(sock_dir);
 
@@ -333,8 +437,9 @@ fn spawn_accept_thread(
 
 fn spawn_exit_watcher(
     mut stdout: ChildStdout,
-    tx: mpsc::Sender<AcceptEvent>,
-    done: Arc<AtomicBool>,
+    tx: Option<mpsc::Sender<AcceptEvent>>,
+    done: Option<Arc<AtomicBool>>,
+    exited: Option<Arc<(Mutex<bool>, Condvar)>>,
 ) -> io::Result<()> {
     thread::Builder::new()
         .name("flatpak-exit".to_owned())
@@ -348,18 +453,38 @@ fn spawn_exit_watcher(
                     Err(_) => break,
                 }
             }
-            if !done.load(Ordering::Acquire) {
+            if let Some(exited) = exited {
+                let (lock, cv) = &*exited;
+                if let Ok(mut flag) = lock.lock() {
+                    *flag = true;
+                }
+                cv.notify_all();
+            }
+            if let (Some(tx), Some(done)) = (tx, done)
+                && !done.load(Ordering::Acquire)
+            {
                 let _ = tx.send(AcceptEvent::ChildExited);
             }
         })?;
     Ok(())
 }
 
+#[cfg(test)]
 fn accept_with_timeout(
     listener: &UnixListener,
     child: &mut Child,
     timeout: Duration,
     expected_token: &[u8; HANDSHAKE_TOKEN_LEN],
+) -> io::Result<UnixStream> {
+    accept_with_timeout_notifying(listener, child, timeout, expected_token, None)
+}
+
+fn accept_with_timeout_notifying(
+    listener: &UnixListener,
+    child: &mut Child,
+    timeout: Duration,
+    expected_token: &[u8; HANDSHAKE_TOKEN_LEN],
+    exited: Option<Arc<(Mutex<bool>, Condvar)>>,
 ) -> io::Result<UnixStream> {
     if child.try_wait()?.is_some() {
         return Err(io::Error::new(
@@ -377,7 +502,7 @@ fn accept_with_timeout(
     let (tx, rx) = mpsc::channel();
     let done = Arc::new(AtomicBool::new(false));
     if let Some(stdout) = child.stdout.take() {
-        spawn_exit_watcher(stdout, tx.clone(), Arc::clone(&done))?;
+        spawn_exit_watcher(stdout, Some(tx.clone()), Some(Arc::clone(&done)), exited)?;
     }
     let accept_thread = spawn_accept_thread(
         accept_listener,
