@@ -415,6 +415,10 @@ pub fn run_transaction(
     tx.run(Some(cancellable))
         .map_err(|err| map_glib_error(&err))?;
 
+    if cancellable.is_cancelled() {
+        return Err(BackendError::Canceled);
+    }
+
     let failures = op_errors
         .lock()
         .map(|guard| guard.clone())
@@ -618,6 +622,30 @@ fn add_remote_from_file(
     Ok(tr!("toast-remote-added", name = display_name))
 }
 
+fn remove_dir_all_writable(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return fs::remove_file(dir);
+    }
+    let mode = meta.permissions().mode();
+    if (mode & 0o700) != 0o700 {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode((mode & 0o7777) | 0o700));
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let child = entry.path();
+        let child_meta = fs::symlink_metadata(&child)?;
+        if child_meta.file_type().is_dir() {
+            remove_dir_all_writable(&child)?;
+        } else {
+            fs::remove_file(&child)?;
+        }
+    }
+    fs::remove_dir(dir)
+}
+
 fn delete_app_data_dir(app_id: &str) -> io::Result<()> {
     if !is_safe_app_id(app_id) {
         return Err(io::Error::new(
@@ -629,7 +657,7 @@ fn delete_app_data_dir(app_id: &str) -> io::Result<()> {
     if let Ok(meta) = fs::symlink_metadata(&dir)
         && meta.file_type().is_dir()
     {
-        fs::remove_dir_all(dir)?;
+        remove_dir_all_writable(&dir)?;
     }
     Ok(())
 }

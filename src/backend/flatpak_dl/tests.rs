@@ -20,3 +20,15 @@ fn loads_and_queries_system_libflatpak_when_installed() {
     let tx = Transaction::for_installation(&inst, None).expect("create transaction");
     assert!(tx.is_empty());
 }
+
+#[test]
+fn canceled_operation_error_never_continues_even_when_continue_on_error_is_set() {
+    assert!(!transaction::should_continue_on_operation_error(true, true));
+    assert!(!transaction::should_continue_on_operation_error(
+        false, true
+    ));
+    assert!(transaction::should_continue_on_operation_error(true, false));
+    assert!(!transaction::should_continue_on_operation_error(
+        false, false
+    ));
+}
