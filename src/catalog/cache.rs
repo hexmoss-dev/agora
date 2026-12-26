@@ -1,16 +1,20 @@
 use std::{
     collections::hash_map::DefaultHasher,
-    fs::{self, File},
+    fs,
     hash::{Hash, Hasher},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::UNIX_EPOCH,
 };
 
-use crate::model::{
-    AppEntry, AppId, AppLinks, Category, FlatpakScope, IconSource, OriginInfo, OriginKey,
-    PermissionItem, PermissionLevel, ReleaseNote, RepoKind, RepoSource, RuntimeEntry, Screenshot,
+use crate::{
+    model::{
+        AppEntry, AppId, AppLinks, Category, FlatpakScope, IconSource, OriginInfo, OriginKey,
+        PermissionItem, PermissionLevel, ReleaseNote, RepoKind, RepoSource, RuntimeEntry,
+        Screenshot,
+    },
+    state_file,
 };
 
 const CACHE_MAGIC: &[u8; 8] = b"AGORACAT";
@@ -86,18 +90,7 @@ fn hash_path_metadata(path: &Path, depth: u8, hasher: &mut DefaultHasher) {
 }
 
 pub fn load_disk_cache(path: &Path) -> Option<DiskCatalogCache> {
-    let file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_CACHE_FILE_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_CACHE_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_CACHE_FILE_BYTES {
-        return None;
-    }
+    let bytes = state_file::read_bytes_bounded(path, MAX_CACHE_FILE_BYTES).ok()?;
     decode_cache(&bytes)
 }
 

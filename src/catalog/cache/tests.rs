@@ -102,3 +102,10 @@ fn fingerprint_changes_when_directory_contents_change() {
     let after = fingerprint_paths(&paths);
     assert_ne!(before, after);
 }
+
+#[test]
+fn load_disk_cache_rejects_fifo_without_blocking() {
+    let loaded =
+        crate::state_file::tests::run_on_fifo("catalog-v1.bin", |path| load_disk_cache(&path));
+    assert!(loaded.is_none());
+}

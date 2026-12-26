@@ -45,3 +45,17 @@ fn rejects_oversized_descriptor_unsupported_extension_and_directory() {
     assert!(validate_remote_name("bad name").is_err());
     assert!(validate_remote_name(".hidden").is_err());
 }
+
+#[test]
+fn rejects_fifo_descriptor_and_package_without_blocking() {
+    let err = crate::state_file::tests::run_on_fifo("descriptor.flatpakref", |path| {
+        read_bounded_descriptor(&path)
+    })
+    .expect_err("FIFO descriptor must be rejected");
+    assert!(matches!(err, BackendError::InvalidInput(_)));
+
+    let pkg_err =
+        crate::state_file::tests::run_on_fifo("package.rpm", |path| inspect_local_file(&path))
+            .expect_err("FIFO package must be rejected");
+    assert!(matches!(pkg_err, BackendError::InvalidInput(_)));
+}
