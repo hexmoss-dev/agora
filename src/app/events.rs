@@ -91,6 +91,9 @@ impl Agora {
         self.updates = Arc::from(snapshot.updates);
         self.repos = snapshot.repos;
         self.native_availability = snapshot.native_availability;
+        if !self.native_availability.is_available() {
+            self.clear_system_search();
+        }
         self.flatpak_availability = snapshot.flatpak_availability;
         self.notify_backend_availability_once();
         self.offline_state = snapshot.offline_state;

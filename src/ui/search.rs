@@ -5,7 +5,7 @@ use meridian_toolkit::prelude::*;
 
 use crate::{
     app::{Agora, Message},
-    model::{ActiveJob, AppEntry, FlatpakScope, SourceKind, SystemPackage},
+    model::{ActiveJob, AppEntry, FlatpakScope, SourceFilter, SourceKind, SystemPackage},
     tr,
     ui::widgets::{
         app_icon_view, boxed_lazy_list, job_progress_row, source_filter_bar, source_kind_label,
@@ -33,7 +33,12 @@ pub fn view(app: &Agora) -> View<Message> {
         Message::SetSearchFilter,
     )];
 
-    if matched_apps.is_empty() && system_packages.is_empty() && !app.system_search_loading {
+    let system_loading = app.system_search_loading
+        && app.prefs.show_system_packages
+        && app.native_availability.is_available()
+        && app.search_filter != SourceFilter::Flatpak;
+
+    if matched_apps.is_empty() && system_packages.is_empty() && !system_loading {
         let empty_view = empty_state("system-search-symbolic", tr!("empty-search-title"))
             .description(tr!("empty-search-body"))
             .action(tr!("action-clear-search"), Message::ClearSearch);
@@ -55,7 +60,7 @@ pub fn view(app: &Agora) -> View<Message> {
         ));
     }
 
-    if app.system_search_loading {
+    if system_loading {
         let row_view =
             list_row(tr!("search-system-loading")).prefix(spinner().min_size(16.0, 16.0));
         page_sections.push(
