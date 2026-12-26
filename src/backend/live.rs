@@ -1,4 +1,5 @@
 mod catalog_sync;
+mod cold_catalog;
 mod jobs;
 mod media_queue;
 
