@@ -43,10 +43,14 @@ impl Agora {
             }
             Message::RunSystemSearch(generation) => {
                 if generation == self.search_generation && !self.search_query.trim().is_empty() {
-                    self.backend.send(BackendCommand::SearchSystemPackages {
-                        query: self.search_query.clone(),
-                        generation,
-                    });
+                    if self.prefs.show_system_packages && self.native_availability.is_available() {
+                        self.backend.send(BackendCommand::SearchSystemPackages {
+                            query: self.search_query.clone(),
+                            generation,
+                        });
+                    } else {
+                        self.system_search_loading = false;
+                    }
                 }
                 None
             }

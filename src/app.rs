@@ -435,15 +435,19 @@ impl Agora {
         }
     }
 
+    pub(super) fn clear_system_search(&mut self) {
+        self.search_timer = None;
+        self.system_search_loading = false;
+        self.system_search_results.clear();
+    }
+
     fn update_search_query(&mut self, next: String) {
         self.search_query = next;
         self.search_generation = self.search_generation.wrapping_add(1);
         self.refresh_matched_apps();
         let generation = self.search_generation;
         if self.search_query.trim().is_empty() {
-            self.search_timer = None;
-            self.system_search_loading = false;
-            self.system_search_results.clear();
+            self.clear_system_search();
             return;
         }
         if self.prefs.show_system_packages && self.native_availability.is_available() {
@@ -452,6 +456,8 @@ impl Agora {
                 self.sender
                     .after(SEARCH_DEBOUNCE, Message::RunSystemSearch(generation)),
             );
+        } else {
+            self.clear_system_search();
         }
     }
 
@@ -463,8 +469,17 @@ impl Agora {
         update.clone()(&mut next);
         let timer_changed = next.auto_check_updates != self.prefs.auto_check_updates
             || next.check_interval != self.prefs.check_interval;
+        let show_sys_changed = next.show_system_packages != self.prefs.show_system_packages;
         self.prefs = next.clone();
         self.settings.change(update);
+        if show_sys_changed {
+            if !self.prefs.show_system_packages {
+                self.clear_system_search();
+            } else if !self.search_query.trim().is_empty() {
+                let query = self.search_query.clone();
+                self.update_search_query(query);
+            }
+        }
         if timer_changed {
             self.backend
                 .send(BackendCommand::SyncUpdateTimer { prefs: next });

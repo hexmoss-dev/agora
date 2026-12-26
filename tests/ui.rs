@@ -899,3 +899,38 @@ fn filtered_category_apps_reuses_cached_arc_without_reallocating() {
         }
     });
 }
+
+#[test]
+fn disabling_system_packages_or_filtering_to_flatpak_clears_search_spinner() {
+    let (mut driver, _dir) = start_driver(FakeConfig::default());
+
+    driver.shortcut("<Control>f");
+    driver.send(Message::SearchInput("zzzz-no-match-query".to_owned()));
+    assert!(driver.with(Agora::is_system_search_loading));
+    assert!(driver.shows("Searching system packages…"));
+
+    // Filtering to Flatpak hides the system search spinner and shows empty state.
+    driver.send(Message::SetSearchFilter(
+        agora::model::SourceFilter::Flatpak,
+    ));
+    assert!(
+        !driver.shows("Searching system packages…"),
+        "Flatpak filter must hide system package loading spinner"
+    );
+    assert!(
+        driver.shows("No Matching Software"),
+        "Flatpak filter with no hits must show empty search state: {:?}",
+        driver.texts()
+    );
+
+    // Switching back to All and disabling show_system_packages clears system_search_loading.
+    driver.send(Message::SetSearchFilter(agora::model::SourceFilter::All));
+    assert!(driver.with(Agora::is_system_search_loading));
+    driver.send(Message::SetShowSystemPackages(false));
+    assert!(
+        !driver.with(Agora::is_system_search_loading),
+        "disabling show_system_packages must clear system_search_loading"
+    );
+    assert!(!driver.shows("Searching system packages…"));
+    assert!(driver.shows("No Matching Software"));
+}
