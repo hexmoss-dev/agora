@@ -146,7 +146,7 @@ pub(super) async fn load_initial(this: Rc<RefCell<LiveCoordinator>>) {
             state.cached_fingerprint = Some(disk.appstream_fingerprint);
             state.cached_native_ok = disk.native_available;
             state.cached_flatpak_ok = disk.flatpak_available;
-            state.apps.clone_from(&disk.apps);
+            state.set_apps(&disk.apps);
             state.runtimes.clone_from(&disk.runtimes);
             state.native_availability = native_avail.clone();
             state.flatpak_availability = flatpak_avail.clone();
@@ -347,7 +347,7 @@ fn commit_catalog_snapshot(
     state.cached_native_ok = native_ok;
     state.cached_flatpak_ok = flatpak_ok;
     state.disk_cache_dirty = false;
-    state.apps.clone_from(&commit.apps);
+    state.set_apps(&commit.apps);
     state.runtimes.clone_from(&commit.runtimes);
     state.native_installed = commit.native_installed;
     state.network_online = commit.network_online;

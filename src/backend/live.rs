@@ -51,6 +51,7 @@ struct LiveCoordinator {
     native_availability: BackendAvailability,
     flatpak_availability: BackendAvailability,
     apps: Vec<Arc<AppEntry>>,
+    apps_by_id: HashMap<AppId, usize>,
     runtimes: Vec<RuntimeEntry>,
     updates: Vec<PendingUpdate>,
     native_installed: HashMap<String, NativePackageState>,
@@ -93,6 +94,7 @@ impl LiveCoordinator {
             native_availability: BackendAvailability::Available,
             flatpak_availability: BackendAvailability::Available,
             apps: Vec::new(),
+            apps_by_id: HashMap::new(),
             runtimes: Vec::new(),
             updates: Vec::new(),
             native_installed: HashMap::new(),
@@ -132,6 +134,17 @@ impl LiveCoordinator {
         let id = self.next_job_id;
         self.next_job_id += 1;
         id
+    }
+
+    fn set_apps(&mut self, apps: &[Arc<AppEntry>]) {
+        self.apps.clear();
+        self.apps.extend_from_slice(apps);
+        self.apps_by_id = self
+            .apps
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.id.clone(), index))
+            .collect();
     }
 
     fn is_busy(&self) -> bool {
