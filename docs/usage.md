@@ -30,7 +30,7 @@ Clicking Cancel during an installation stops the operation immediately. When rem
 
 ## Software sources and preferences
 
-Open the window menu to manage Software Sources or Preferences (`Ctrl+,`):
+Open Software Sources or Preferences (`Ctrl+,`) from the menu bar or window menu:
 
 - Software Sources lists configured Flatpak remotes (User and System) and native repositories. You can enable or disable sources, add a Flatpak remote by HTTPS URL or `.flatpakrepo` link, or remove user/system Flatpak remotes.
 - Preferences sets the preferred source (Flatpak or System Package), default Flatpak scope (User or System), whether secondary system packages appear in search, whether native updates stage offline for restart, and background update check intervals (daily, weekly, or disabled, with an option to skip metered connections).
@@ -46,6 +46,7 @@ Open the window menu to manage Software Sources or Preferences (`Ctrl+,`):
 | Updates | `Ctrl+3` |
 | Check for updates | `Ctrl+R`, `F5` |
 | Go back | `Alt+Left`, `Escape` |
+| Menu bar, or window menu when no global menu is shown | `F10` |
 | Previous or next screenshot in lightbox | `Left`, `Right` |
 | Preferences | `Ctrl+,` |
 | Keyboard shortcuts | `Ctrl+?` |

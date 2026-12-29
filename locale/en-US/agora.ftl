@@ -10,6 +10,12 @@ tab-updates-overflow = Updates (99+)
 
 menu-software-sources = Software Sources
 menu-preferences = Preferences
+menu-packages = Packages
+menu-view = View
+menu-go = Go
+menu-back = Back
+menu-remove-unused-runtimes = Remove Unused Runtimes
+menu-source-filter = Source Filter
 
 shortcut-section-navigation = Navigation
 shortcut-section-general = General
