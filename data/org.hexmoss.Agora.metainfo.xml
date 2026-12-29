@@ -83,6 +83,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.4" date="2026-12-29">
+      <description>
+        <p>Catalog browsing, search, and icon loading allocate less memory and patch loaded icons in place, canceling stalled Flatpak workers or multi-package Flatpak upgrades stops cleanly, PackageKit transactions abort if the daemon exits and discard stale search queries, the system search spinner clears when switching to Flatpak or disabling system packages, local package and media cache reads stay bounded against special files and addresses, and Software builds against meridian-toolkit 0.10.0 with zbus 6.9.</p>
+        <p xml:lang="uk">Перегляд каталогу, пошук і завантаження піктограм використовують менше пам'яті та підставляють піктограми на місці, скасування завислих процесів Flatpak або багатопакункових оновлень завершується чисто, транзакції PackageKit перериваються при виході демона й відкидають застарілі запити пошуку, індикатор системного пошуку зникає при перемиканні на Flatpak або вимкненні системних пакунків, читання локальних пакунків і кешу медіа обмежене від спеціальних файлів і адрес, а Центр програм збирається з meridian-toolkit 0.10.0 і zbus 6.9.</p>
+        <p xml:lang="ru">Просмотр каталога, поиск и загрузка значков выделяют меньше памяти и подставляют загруженные значки на месте, отмена зависших рабочих процессов Flatpak и пакетных обновлений завершается чисто, транзакции PackageKit прерываются при выходе демона и отбрасывают устаревшие поисковые запросы, индикатор системного поиска скрывается при переключении на Flatpak или отключении системных пакетов, чтение локальных пакетов и кеша медиа ограничено от специальных файлов и адресов, а Центр приложений собирается с meridian-toolkit 0.10.0 и zbus 6.9.</p>
+      </description>
+    </release>
     <release version="0.2.3" date="2026-12-26">
       <description>
         <p>Removing unused Flatpak runtimes asks for confirmation with the runtime count and reclaimable disk space, cold catalog loading avoids extra AppStream record copies, Flatpak worker handshakes wait without polling, idle worker threads exit when unused, state and power-supply file reads stay bounded, and Software builds against meridian-toolkit 0.9.0.</p>
