@@ -171,7 +171,6 @@ fn collect_tx_signals_completes_normally_while_owner_stays_same() {
     use futures_util::{FutureExt, stream};
 
     let finished = zbus::Message::signal("/tx/1", PK_TX_IFACE, "Finished")
-        .expect("signal builder")
         .build(&(EXIT_SUCCESS, 0_u32))
         .expect("finished signal");
     let outcome = collect_tx_signals(
@@ -186,4 +185,31 @@ fn collect_tx_signals_completes_normally_while_owner_stays_same() {
         outcome,
         Some(Ok(ref tx)) if tx.exit_code == EXIT_SUCCESS
     ));
+}
+
+#[test]
+fn maps_dbus_fdo_and_method_errors() {
+    let unknown = zbus::Error::FDO(Box::new(zbus::fdo::Error::ServiceUnknown(
+        "The name org.freedesktop.PackageKit was not provided".to_owned(),
+    )));
+    assert!(matches!(
+        map_dbus_error(&unknown),
+        BackendError::Unavailable(_)
+    ));
+
+    let no_owner = zbus::Error::FDO(Box::new(zbus::fdo::Error::NameHasNoOwner(
+        "Could not get owner of name".to_owned(),
+    )));
+    assert!(matches!(
+        map_dbus_error(&no_owner),
+        BackendError::Unavailable(_)
+    ));
+
+    let denied = zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(
+        "org.freedesktop.PolicyKit1.Error.NotAuthorized".to_owned(),
+    )));
+    assert_eq!(map_dbus_error(&denied), BackendError::AuthorizationDenied);
+
+    let failed = zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed("boom".to_owned())));
+    assert!(matches!(map_dbus_error(&failed), BackendError::Failed(_)));
 }

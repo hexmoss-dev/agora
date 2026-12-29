@@ -13,7 +13,7 @@ use std::{
 
 use futures_util::StreamExt;
 use meridian_loop::bus;
-use zbus::{Connection, zvariant::OwnedObjectPath};
+use zbus::{Connection, DynamicType, OwnedObjectPath};
 
 use crate::{
     catalog::NativePackageState,
@@ -655,7 +655,7 @@ impl PackageKitClient {
     }
 }
 
-async fn call_tx_void<B: serde::Serialize + zbus::zvariant::DynamicType>(
+async fn call_tx_void<B: serde::Serialize + DynamicType>(
     bus: &Connection,
     path: &str,
     method: &str,
@@ -676,9 +676,20 @@ async fn call_tx_void<B: serde::Serialize + zbus::zvariant::DynamicType>(
 
 fn map_dbus_error(error: &zbus::Error) -> BackendError {
     let text = error.to_string();
-    if text.contains("NotAuthorized") || text.contains("org.freedesktop.PolicyKit") {
+    let error_name = bus::error_name(error);
+    let name = error_name.as_deref().unwrap_or_default();
+    if name.contains("NotAuthorized")
+        || name.contains("org.freedesktop.PolicyKit")
+        || text.contains("NotAuthorized")
+        || text.contains("org.freedesktop.PolicyKit")
+    {
         BackendError::AuthorizationDenied
-    } else if text.contains("ServiceUnknown") || text.contains("NameHasNoOwner") {
+    } else if matches!(
+        name,
+        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"
+    ) || text.contains("ServiceUnknown")
+        || text.contains("NameHasNoOwner")
+    {
         BackendError::Unavailable(text)
     } else {
         BackendError::Failed(text)

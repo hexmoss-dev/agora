@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Properties};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::{model::BackendError, settings::AgoraPreferences, state_file};
 
@@ -372,7 +372,7 @@ async fn read_u32_prop(
         )
         .await
         .ok()?;
-    let (val,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    let (val,): (OwnedVariant,) = reply.body().deserialize().ok()?;
     u32::try_from(&val).ok()
 }
 
@@ -391,7 +391,7 @@ async fn read_string_prop(
         )
         .await
         .ok()?;
-    let (val,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    let (val,): (OwnedVariant,) = reply.body().deserialize().ok()?;
     String::try_from(val).ok()
 }
 

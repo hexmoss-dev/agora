@@ -2,7 +2,7 @@ use std::{collections::HashMap, pin::pin};
 
 use futures_util::{StreamExt, future::Either};
 use meridian_loop::bus::{self, Properties};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::model::{ActiveJob, BackendError, JobPhase, RepoKind, RepoSource};
 
@@ -240,6 +240,6 @@ pub(super) fn map_pk_status_phase(status: u32) -> JobPhase {
     }
 }
 
-fn as_u32(val: &OwnedValue) -> Option<u32> {
+fn as_u32(val: &OwnedVariant) -> Option<u32> {
     u32::try_from(val).ok()
 }
