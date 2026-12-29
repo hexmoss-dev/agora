@@ -10,6 +10,12 @@ tab-updates-overflow = Оновлення (99+)
 
 menu-software-sources = Джерела програм
 menu-preferences = Налаштування
+menu-packages = Пакунки
+menu-view = Перегляд
+menu-go = Перехід
+menu-back = Назад
+menu-remove-unused-runtimes = Вилучити невикористані середовища
+menu-source-filter = Фільтр джерел
 
 shortcut-section-navigation = Навігація
 shortcut-section-general = Загальні

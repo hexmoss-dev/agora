@@ -131,6 +131,26 @@ fn up_to_date_view(data: &UpdatesMemoKey) -> View<Message> {
     state.into()
 }
 
+pub(crate) struct UpdateReadiness<'a> {
+    pub network_online: bool,
+    pub checking_updates: bool,
+    pub has_active_jobs: bool,
+    pub offline_prepared: bool,
+    pub updates: &'a [PendingUpdate],
+}
+
+impl UpdateReadiness<'_> {
+    pub(crate) fn can_apply(&self) -> bool {
+        let has_unprepared =
+            !self.offline_prepared || self.updates.iter().any(PendingUpdate::is_app_update);
+        self.network_online
+            && !self.checking_updates
+            && !self.has_active_jobs
+            && !self.updates.is_empty()
+            && has_unprepared
+    }
+}
+
 fn summary_header(data: &UpdatesMemoKey) -> View<Message> {
     let count = data.updates.len();
     let total_bytes: u64 = data
@@ -139,10 +159,14 @@ fn summary_header(data: &UpdatesMemoKey) -> View<Message> {
         .filter_map(|update| update.download_size)
         .sum();
     let busy = !data.active_jobs.is_empty();
-    let has_unprepared =
-        !data.offline_prepared || data.updates.iter().any(PendingUpdate::is_app_update);
-    let can_update =
-        data.network_online && !data.checking_updates && !busy && count > 0 && has_unprepared;
+    let can_update = UpdateReadiness {
+        network_online: data.network_online,
+        checking_updates: data.checking_updates,
+        has_active_jobs: busy,
+        offline_prepared: data.offline_prepared,
+        updates: &data.updates,
+    }
+    .can_apply();
 
     let subtitle = if !data.network_online {
         tr!("updates-disabled-offline")

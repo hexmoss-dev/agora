@@ -3,6 +3,7 @@ pub mod details;
 pub mod explore;
 pub mod installed;
 pub mod local_file;
+mod menu_bar;
 pub mod preferences;
 pub mod search;
 pub mod sources;
@@ -24,13 +25,15 @@ pub fn build_body(app: &Agora, cx: &Context) -> Body<Message> {
         pages.push(build_pushed_page(app, pushed, cx));
     }
 
-    let menu = vec![vec![
-        MenuItem::new(tr!("menu-software-sources"), Message::OpenSources),
-        MenuItem::new(tr!("menu-preferences"), Message::OpenPreferences),
-    ]];
+    let menu = vec![vec![MenuItem::new(
+        tr!("menu-software-sources"),
+        Message::OpenSources,
+    )]];
 
     let mut body = Body::pages(pages, Message::PopTo)
         .menu(menu)
+        .menu_bar(menu_bar::build(app))
+        .app_menu_preferences(menu_bar::app_menu_preferences())
         .shortcut_in(
             tr!("shortcut-section-navigation"),
             tr!("shortcut-search"),
