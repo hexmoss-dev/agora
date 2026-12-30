@@ -83,6 +83,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.3.1" date="2026-12-30">
+      <description>
+        <p>Software builds against meridian-toolkit and meridian crates 0.11.2, pinning inline submenus in place and fading scrolled toolbar header bands smoothly.</p>
+        <p xml:lang="uk">Центр програм збирається з meridian-toolkit і бібліотеками meridian 0.11.2, закріплюючи розташування вбудованих підменю та плавно перемикаючи прокручувану панель інструментів.</p>
+        <p xml:lang="ru">Центр приложений собирается с meridian-toolkit и библиотеками meridian 0.11.2, закрепляя положение встроенных подменю и плавно переключая прокручиваемую панель инструментов.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-30">
       <description>
         <p>Software publishes Packages, View, and Go menus through the desktop global menu bar with Preferences in the application menu, keeps actions synced with network availability, backends, active tab, navigation stack, search, and source filters, folds those menus into the window menu when no global menu host is active, and builds against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.11.0 with zbus 6.11.</p>
