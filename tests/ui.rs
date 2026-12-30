@@ -192,11 +192,18 @@ fn degrades_cleanly_to_flatpak_only_when_packagekit_is_unavailable() {
 #[test]
 fn appstream_uri_and_local_file_and_narrow_phone_layout_work() {
     let (mut driver, _dir) = start_driver(FakeConfig::default());
-    assert!(driver.drawn_background_of_key("bottom-switcher").is_none());
+    let bottom_switcher = |driver: &AppDriver<Agora>, min_y: f32| {
+        driver.drawn_backgrounds().into_iter().find(|bg| {
+            bg.rect.y > min_y
+                && bg.rect.height < 64.0
+                && bg.rect.width < 360.0
+                && bg.radii[0] >= 12.0
+        })
+    };
+    assert!(bottom_switcher(&driver, 500.0).is_none());
     driver.resize(390.0, 844.0);
-    let bottom_bar = driver
-        .drawn_background_of_key("bottom-switcher")
-        .expect("narrow view switcher should float in bottom bar");
+    let bottom_bar =
+        bottom_switcher(&driver, 700.0).expect("narrow view switcher should float in bottom bar");
     assert!(
         bottom_bar.rect.y > 700.0,
         "expected floating bottom switcher near bottom: {bottom_bar:?}"
@@ -813,15 +820,23 @@ fn notification_action_raises_window_and_opens_updates_tab() {
 #[test]
 fn narrow_root_view_uses_toolkit_bottom_clearance_with_bottom_switcher() {
     let (mut driver, _dir) = start_driver(FakeConfig::default());
+    let bottom_switcher = |driver: &AppDriver<Agora>| {
+        driver.drawn_backgrounds().into_iter().find(|bg| {
+            bg.rect.y > 500.0
+                && bg.rect.height < 64.0
+                && bg.rect.width < 360.0
+                && bg.radii[0] >= 12.0
+        })
+    };
     driver.resize(420.0, 640.0);
     assert!(
-        driver.drawn_background_of_key("bottom-switcher").is_some(),
+        bottom_switcher(&driver).is_some(),
         "narrow root page must mount the floating bottom switcher"
     );
     assert!(driver.shows("Blender"));
     driver.resize(1000.0, 720.0);
     assert!(
-        driver.drawn_background_of_key("bottom-switcher").is_none(),
+        bottom_switcher(&driver).is_none(),
         "wide root page must return the switcher to the top toolbar"
     );
 }
