@@ -4,7 +4,7 @@
 
 Name:           agora
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.3.0
+Version:        0.3.1
 Release:        1%{?dist}
 Summary:        Browse, install, and update software
 
@@ -143,6 +143,9 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.3.1-1
+- Build against meridian-toolkit and meridian crates 0.11.2
+
 * Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.3.0-1
 - Publish Packages, View, and Go menus through the global menu bar with Preferences in the application menu
 - Build against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.11.0 with zbus 6.11
