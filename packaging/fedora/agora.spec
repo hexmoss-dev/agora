@@ -4,7 +4,7 @@
 
 Name:           agora
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.4
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Browse, install, and update software
 
@@ -143,6 +143,10 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.3.0-1
+- Publish Packages, View, and Go menus through the global menu bar with Preferences in the application menu
+- Build against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.11.0 with zbus 6.11
+
 * Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.2.4-1
 - Abort PackageKit transactions on daemon exit, discard stale search queries, and clear the system search spinner on filter or backend switch
 - Cancel stalled Flatpak workers and multi-package upgrades cleanly and authenticate the worker socket
