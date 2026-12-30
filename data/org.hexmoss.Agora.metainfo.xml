@@ -83,6 +83,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.3.0" date="2026-12-30">
+      <description>
+        <p>Software publishes Packages, View, and Go menus through the desktop global menu bar with Preferences in the application menu, keeps actions synced with network availability, backends, active tab, navigation stack, search, and source filters, folds those menus into the window menu when no global menu host is active, and builds against meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time, and meridian-i18n 0.11.0 with zbus 6.11.</p>
+        <p xml:lang="uk">Центр програм публікує меню «Пакунки», «Вигляд» і «Перехід» у глобальній панелі меню робочого столу з пунктом «Параметри» в меню застосунку, синхронізує дії зі станом мережі, бекендами, активною вкладкою, стеком навігації, пошуком і фільтрами джерел, згортає ці меню у меню вікна за відсутності глобальної панелі меню та збирається з meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time і meridian-i18n 0.11.0 з zbus 6.11.</p>
+        <p xml:lang="ru">Центр приложений публикует меню «Пакеты», «Вид» и «Переход» в глобальной строке меню рабочего стола с пунктом «Параметры» в меню приложения, синхронизирует действия с состоянием сети, бэкендами, активной вкладкой, стеком навигации, поиском и фильтрами источников, сворачивает эти меню в меню окна при отсутствии глобальной панели меню и собирается с meridian-toolkit, meridian-desktop, meridian-dirs, meridian-loop, meridian-style, meridian-time и meridian-i18n 0.11.0 с zbus 6.11.</p>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-29">
       <description>
         <p>Catalog browsing, search, and icon loading allocate less memory and patch loaded icons in place, canceling stalled Flatpak workers or multi-package Flatpak upgrades stops cleanly, PackageKit transactions abort if the daemon exits and discard stale search queries, the system search spinner clears when switching to Flatpak or disabling system packages, local package and media cache reads stay bounded against special files and addresses, and Software builds against meridian-toolkit 0.10.0 with zbus 6.9.</p>
