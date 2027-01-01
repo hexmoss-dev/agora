@@ -4,7 +4,7 @@
 
 Name:           agora
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.3.1
+Version:        0.3.2
 Release:        1%{?dist}
 Summary:        Browse, install, and update software
 
@@ -143,6 +143,10 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Fri Jan 01 2027 sachesi <xsachesi@pm.me> - 0.3.2-1
+- Build against meridian-toolkit and meridian crates 0.12.1 with zbus 6.12
+- Add openSUSE OBS and Arch AUR packaging
+
 * Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.3.1-1
 - Build against meridian-toolkit and meridian crates 0.11.2
 
