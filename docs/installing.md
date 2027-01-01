@@ -7,13 +7,25 @@ Fedora 44, 45, and Rawhide, from the Copr project [sachesi/meridian](https://cop
     sudo dnf copr enable sachesi/meridian
     sudo dnf install agora
 
+openSUSE Tumbleweed and Slowroll, from the OBS project [home:sachesi:meridian](https://build.opensuse.org/project/show/home:sachesi:meridian) (replace `openSUSE_Tumbleweed` with `openSUSE_Slowroll` for Slowroll, or `openSUSE_Factory_ARM` on aarch64):
+
+    sudo zypper addrepo https://download.opensuse.org/repositories/home:/sachesi:/meridian/openSUSE_Tumbleweed/home:sachesi:meridian.repo
+    sudo zypper refresh
+    sudo zypper install agora
+
+Arch Linux, from the AUR package [meridian-agora](https://aur.archlinux.org/packages/meridian-agora):
+
+    git clone https://aur.archlinux.org/meridian-agora.git
+    cd meridian-agora
+    makepkg -si
+
 Vendored source archives and checksums are attached to each [release](https://github.com/hexmoss-dev/agora/releases).
 
 ## What you need
 
 To build: Rust 1.92 or newer, `just`, `gcc`, `pkg-config`, and development packages for AppStream, GLib/GIO, fontconfig, wayland-client, and xkbcommon. On Fedora that is `gcc appstream-devel glib2-devel fontconfig-devel wayland-devel libxkbcommon-devel just`. `just check` also needs `desktop-file-utils` (`desktop-file-validate`) and `appstream` (`appstreamcli`).
 
-To run: a Wayland compositor, `meridian-picture-loader` (provided by `sachesi/meridian`), and the Vulkan loader (`libvulkan.so.1`). PackageKit and `flatpak-libs` (`libflatpak.so.0`) are both optional at runtime: Agora runs with both backends, native packages only, or Flatpak only.
+To run: a Wayland compositor, `meridian-picture-loader` (provided by `sachesi/meridian`, `home:sachesi:meridian`, and `meridian-desktop` on the AUR), and the Vulkan loader (`libvulkan.so.1`). PackageKit and `flatpak-libs` (`libflatpak.so.0`) are both optional at runtime: Agora runs with both backends, native packages only, or Flatpak only.
 
 ## Build
 
