@@ -18,8 +18,10 @@ ExclusiveArch:  x86_64 aarch64 riscv64
 
 BuildRequires:  AppStream
 BuildRequires:  cargo
+BuildRequires:  dbus-1-common
 BuildRequires:  desktop-file-utils
 BuildRequires:  gcc
+BuildRequires:  hicolor-icon-theme
 BuildRequires:  memory-constraints
 BuildRequires:  pkgconfig
 BuildRequires:  rust >= 1.92
@@ -62,7 +64,8 @@ check for updates in the background via a systemd user timer.
 find vendor -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -perm /111 -exec chmod -x {} +
 
 %build
-%limit_build -m 2400
+# Limit concurrent thin-LTO debuginfo=1 rustc links by available worker memory.
+%limit_build -m 6144
 export CARGO_BUILD_JOBS="%{_smp_build_ncpus}"
 export CARGO_HOME="$PWD/.cargo-home"
 export LIBEXECDIR="%{_libexecdir}"
