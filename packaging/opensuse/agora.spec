@@ -2,7 +2,7 @@
 
 Name:           agora
 # OBS reads Version directly from this spec on main and numbers Release automatically.
-Version:        0.3.1
+Version:        0.3.2
 Release:        0
 Summary:        Browse, install, and update software
 
@@ -154,5 +154,9 @@ test -x %{buildroot}%{_bindir}/agora
 %{_userpresetdir}/90-agora.preset
 
 %changelog
+* Fri Jan 01 2027 sachesi <xsachesi@pm.me> - 0.3.2-0
+- Build against meridian-toolkit and meridian crates 0.12.1 with zbus 6.12
+- Add openSUSE OBS and Arch AUR packaging
+
 * Thu Dec 31 2026 sachesi <xsachesi@pm.me> - 0.3.1-0
 - Package agora 0.3.1 for openSUSE OBS
