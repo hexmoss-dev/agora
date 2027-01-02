@@ -106,8 +106,9 @@ install -Dpm 0644 packaging/fedora/90-agora.preset \
 for catalog in locale/*/agora.ftl; do
   lang=$(basename "$(dirname "$catalog")")
   [ "$lang" = "en-US" ] && continue
+  rpm_lang="${lang//-/_}"
   install -Dpm 0644 "$catalog" "%{buildroot}%{_datadir}/locale/${lang}/agora.ftl"
-  echo "%%lang(${lang}) %{_datadir}/locale/${lang}/agora.ftl" >> %{name}.lang
+  echo "%%lang(${rpm_lang}) %{_datadir}/locale/${lang}/agora.ftl" >> %{name}.lang
 done
 sort -u -o %{name}.lang %{name}.lang
 # Clear inherited setgid or default ACL bits on staged directories.
